@@ -1,0 +1,14 @@
+syntax = "proto3";
+package zeropirata_chat;
+option go_package = "server/pb/server_pb";
+
+
+message ChatMessage {
+  string nickname = 1;
+  string mensagem = 2;
+  string canais =3;
+}
+
+service ChatService {
+  rpc Chat(stream ChatMessage) returns (stream ChatMessage) {}
+}

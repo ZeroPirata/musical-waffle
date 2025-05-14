@@ -1,0 +1,14 @@
+2025/05/14 20:13:16 log.go:92: --- Logging padrão (pacote 'log') iniciado no arquivo ---
+2025/05/14 20:13:16 log.go:93: [INFO] --- AppLogger iniciado no arquivo ---
+2025/05/14 20:13:16 level.go:25: [WARN] Erro ao carregar .env: open .env: O sistema não pode encontrar o arquivo especificado.
+2025/05/14 20:13:16 main.go:27: Iniciando servidor gRPC...
+2025/05/14 20:13:16 main.go:44: Serviço de chat registrado com sucesso.
+2025/05/14 20:13:33 level.go:20: [INFO] Cliente [zeropirata] se conectou ao canal #aaaa
+2025/05/14 20:13:33 level.go:20: [INFO] Chat criado: aaaa
+2025/05/14 20:13:33 level.go:20: [INFO] Clietne conectado :%!!(MISSING)a(string=zeropirata)o canal: &{%!!(MISSING)s(*grpc.GenericServerStream[zeropirata-chat/server/pb.ChatMessage,zeropirata-chat/server/pb.ChatMessage]=&{0xc0001920e0}) %!!(MISSING)s(chan *server_pb.ChatMessage=0xc0000e6e70) %!!(MISSING)s(*context.cancelCtx=&{0xc0000f3260 {0 0} {0xc00007c700} map[] <nil> <nil>}) %!!(MISSING)s(context.CancelFunc=0x24eaa0)}
+2025/05/14 20:14:05 level.go:20: [INFO] Cliente [zeropirata] se conectou ao canal #aaaa
+2025/05/14 20:14:05 level.go:20: [INFO] Usuario :zeropirata já conectado dentro de aaaa
+2025/05/14 20:14:05 level.go:25: [WARN] Contexto da aplicação encerrado
+2025/05/14 20:14:05 level.go:20: [INFO] Goroutine de envio finalizada para um cliente.
+2025/05/14 20:14:29 level.go:20: [INFO] Cliente [zeropihjrata] se conectou ao canal #aaaa
+2025/05/14 20:14:29 level.go:20: [INFO] Clietne conectado :%!!(MISSING)a(string=zeropihjrata)o canal: &{%!!(MISSING)s(*grpc.GenericServerStream[zeropirata-chat/server/pb.ChatMessage,zeropirata-chat/server/pb.ChatMessage]=&{0xc0001922a0}) %!!(MISSING)s(chan *server_pb.ChatMessage=0xc0000e71f0) %!!(MISSING)s(*context.cancelCtx=&{0xc0000f3680 {0 0} {0xc000280000} map[] <nil> <nil>}) %!!(MISSING)s(context.CancelFunc=0x24eaa0)}
