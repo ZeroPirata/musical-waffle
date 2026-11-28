@@ -25,7 +25,22 @@ App Android para descobrir o que está pesando no celular (feito pensando no Sam
 | 📱 Apps | Todos os apps por tamanho → limpar cache/dados ou desinstalar |
 | 👻 Lixo e escondidos | Lixeiras escondidas (.trashed), miniaturas/cache, mídias do WhatsApp/Telegram, duplicados, APKs, pastas e arquivos escondidos, logs, pastas vazias |
 
-Marque os itens e toque em **🗑 Apagar** (é permanente, não vai pra lixeira). Segure um item para abrir/ver antes.
+### Visualizador
+
+Toque num arquivo e a linha abre mostrando o conteúdo, sem sair do app. Só um fica aberto por vez:
+- fotos (inclusive GIF animado e HEIC), vídeos e áudios tocam ali mesmo
+- PDF mostra a 1ª página, ZIP mostra o que tem dentro, APK diz se o app já está instalado
+- texto e logs mostram as **últimas 25 linhas**
+- pastas mostram o que tem dentro (as maiores primeiro). Na aba Pastas, **segure** a pasta pra abrir o visualizador.
+
+### Gerenciar
+
+No visualizador, ou com vários itens marcados:
+- **✏️ Renomear**
+- **📦 Mover/copiar** para o **cartão de memória** ou outra pasta (dá pra criar pasta nova). Entre memória e cartão, o app copia, confere o tamanho e só então apaga o original.
+- **🗑 Apagar** (é permanente, não vai pra lixeira)
+
+Marcar: caixinha, ou segurar o item.
 
 ## Limites do Android (valem para qualquer app sem root)
 

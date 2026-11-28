@@ -324,6 +324,35 @@ class ScanResult {
         propagate(parent, fresh.size, fresh.count)
     }
 
+    /** Tira um caminho (arquivo ou pasta) da árvore, ex: depois de mover ou renomear. */
+    fun removePath(p: String) {
+        fileIndex[p]?.takeIf { !it.deleted }?.let { removeFile(it); return }
+        dirIndex[p]?.takeIf { !it.deleted && it.parent != null }?.let { removeDir(it) }
+    }
+
+    /** Coloca na árvore um caminho que passou a existir (arquivo movido, copiado, renomeado...). */
+    fun addPath(p: String) {
+        if (roots.none { p.startsWith(it.path + "/") }) return
+        if (fileIndex[p]?.deleted == false || dirIndex[p]?.deleted == false) return
+        val f = File(p)
+        val parentPath = f.parent ?: return
+        val parentNode = dirIndex[parentPath]?.takeIf { !it.deleted }
+        if (parentNode == null) { addPath(parentPath); return } // ler a pasta-mãe já inclui este item
+        if (f.isDirectory) {
+            val n = DirNode(p, f.name, parentNode)
+            walk(f, n)
+            parentNode.dirs.add(n)
+            dirIndex[p] = n
+            propagate(parentNode, n.size, n.count)
+        } else if (f.exists()) {
+            val e = FileEntry(p, f.name, f.length(), f.lastModified(), parentNode)
+            parentNode.files.add(e)
+            files.add(e)
+            fileIndex[p] = e
+            propagate(parentNode, e.size, 1)
+        }
+    }
+
     fun deletePaths(ctx: Context, paths: List<String>, sizes: Map<String, Long>): DeleteResult {
         var ok = 0
         var failed = 0

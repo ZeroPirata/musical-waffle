@@ -11,15 +11,23 @@ android {
         applicationId = "com.limpa.a54"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
+    signingConfigs {
+        // Chave fixa guardada no projeto: assim as próximas versões instalam por cima
+        create("fixa") {
+            storeFile = file("limpa-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Assinado com a chave de debug para poder instalar direto no celular
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("fixa")
         }
     }
     compileOptions {
@@ -27,8 +35,13 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    testOptions { unitTests.isReturnDefaultValues = true }
     lint {
         abortOnError = false
         checkReleaseBuilds = false
     }
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
 }

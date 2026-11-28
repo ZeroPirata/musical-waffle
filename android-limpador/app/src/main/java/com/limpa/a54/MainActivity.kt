@@ -5,6 +5,22 @@ import android.app.AlertDialog
 import android.app.usage.StorageStatsManager
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.pdf.PdfRenderer
+import android.media.MediaPlayer
+import android.media.MediaScannerConnection
+import android.media.ThumbnailUtils
+import android.os.ParcelFileDescriptor
+import android.util.Size
+import android.view.WindowManager
+import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.SeekBar
+import android.widget.VideoView
+import java.io.IOException
+import java.util.zip.ZipFile
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
@@ -69,6 +85,10 @@ class Row(
     val header: Boolean = false,
     val onClick: (() -> Unit)? = null,
     val onLong: (() -> Unit)? = null,
+    /** Caminho que abre o visualizador ao tocar (ou segurar, se longExpands). */
+    val expand: String? = null,
+    val expandDir: Boolean = false,
+    val longExpands: Boolean = false,
 )
 
 class MainActivity : Activity() {
@@ -89,6 +109,24 @@ class MainActivity : Activity() {
     private var reloadAppsOnResume = false
     private var lastPerms: Pair<Boolean, Boolean>? = null
     private val iconCache = HashMap<String, Drawable?>()
+
+    // Visualizador (só 1 aberto por vez)
+    private var expandedRow: Row? = null
+    private var expandedView: View? = null
+    private var expandedCb: CheckBox? = null
+    private var expandedSelBtn: TextView? = null
+    private var currentList: ListView? = null
+    private var currentRows: List<Row> = emptyList()
+    private var mediaPlayer: MediaPlayer? = null
+    private var videoView: VideoView? = null
+    private var mediaTick: (() -> Unit)? = null
+    private val ticker = object : Runnable {
+        override fun run() {
+            val t = mediaTick ?: return
+            t()
+            ui.postDelayed(this, 250)
+        }
+    }
 
     // ================= Ciclo de vida =================
 
@@ -126,18 +164,20 @@ class MainActivity : Activity() {
         root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
         selBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(CARD2)
             setPadding(dp(14), dp(8), dp(10), dp(8))
             visibility = View.GONE
         }
         selText = tv("", 14f, TXT, true)
-        selBar.addView(selText, LinearLayout.LayoutParams(0, WRAP, 1f))
-        selBar.addView(button("Desmarcar", false) {
+        selBar.addView(selText)
+        val selBtns = LinearLayout(this).apply { gravity = Gravity.END; setPadding(0, dp(6), 0, 0) }
+        selBtns.addView(button("Desmarcar", false) {
             AppState.selected.clear(); updateSelBar(); currentAdapter?.notifyDataSetChanged()
         })
-        selBar.addView(button("🗑 Apagar", true) { confirmDelete() })
+        selBtns.addView(button("📦 Mover/copiar", false) { moveSelected() })
+        selBtns.addView(button("🗑 Apagar", true) { confirmDelete() })
+        selBar.addView(selBtns, LinearLayout.LayoutParams(MATCH, WRAP))
         root.addView(selBar)
 
         setContentView(root)
@@ -156,6 +196,14 @@ class MainActivity : Activity() {
         if (rebuild) showTab(currentTab) else updateHeader()
     }
 
+    override fun onPause() {
+        super.onPause()
+        if (mediaPlayer != null || videoView != null) {
+            collapse()
+            currentAdapter?.notifyDataSetChanged()
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         val node = folderNode
@@ -171,8 +219,11 @@ class MainActivity : Activity() {
     private fun showTab(i: Int) {
         currentTab = i
         tabButtons.forEachIndexed { idx, b -> styleChip(b, idx == i) }
+        collapse()
         content.removeAllViews()
         currentAdapter = null
+        currentList = null
+        currentRows = emptyList()
         statusView = null
         when (i) {
             0 -> showSummary()
@@ -452,7 +503,7 @@ class MainActivity : Activity() {
         val top = all.sortedByDescending { it.size }.take(500)
         col.addView(info("${fmtN(all.size)} arquivos • ${fmt(total)}" +
             (if (all.size > 500) " — mostrando os 500 maiores" else "") +
-            "\nToque pra marcar • segure pra ver detalhes/abrir"))
+            "\nToque pra ver o conteúdo • caixinha (ou segurar) pra marcar"))
         val max = (top.firstOrNull()?.size ?: 1L).coerceAtLeast(1)
         col.addView(list(top.map { fileRow(it, max) }), LinearLayout.LayoutParams(MATCH, 0, 1f))
     }
@@ -462,7 +513,7 @@ class MainActivity : Activity() {
         subtitle = "${prettyPath(f.parent.path)} • ${date(f.modified)}" + (if (f.insideHidden()) " • 👻 escondido" else ""),
         size = f.size, key = f.path, emoji = f.cat.emoji,
         fraction = f.size.toFloat() / max, barColor = f.cat.color,
-        onLong = { pathDetails(f.path, f.size, false) },
+        expand = f.path,
     )
 
     // ================= Aba: Pastas =================
@@ -478,7 +529,7 @@ class MainActivity : Activity() {
 
         val rows = ArrayList<Row>()
         if (node == null) {
-            col.addView(info("Escolha onde olhar. Toque numa pasta pra entrar; marque a caixinha pra apagar."))
+            col.addView(info("Escolha onde olhar. Toque numa pasta pra entrar, segure pra renomear/mover. Toque num arquivo pra ver o conteúdo."))
             val max = (scan.roots.maxOfOrNull { it.size } ?: 1L).coerceAtLeast(1)
             for (r in scan.roots) {
                 rows.add(Row(r.name, "${fmtN(r.count)} arquivos", r.size, emoji = "💾",
@@ -510,12 +561,12 @@ class MainActivity : Activity() {
                     "${fmtN(d.count)} arquivos" + (if (d.hidden) " • escondida" else "")
                 rows.add(Row(d.name, sub, d.size, key = if (d.locked) null else d.path, emoji = emoji,
                     fraction = d.size.toFloat() / max, onClick = { folderNode = d; showTab(2) },
-                    onLong = { pathDetails(d.path, d.size, true) }))
+                    expand = d.path, expandDir = true, longExpands = true))
             }
             for (f in node.files.filter { !it.deleted }) {
                 rows.add(Row(f.name, date(f.modified) + (if (f.hidden) " • 👻 escondido" else ""), f.size, key = f.path,
                     emoji = f.cat.emoji, fraction = f.size.toFloat() / max, barColor = f.cat.color,
-                    onLong = { pathDetails(f.path, f.size, false) }))
+                    expand = f.path))
             }
             rows.sortByDescending { it.size }
             if (rows.isEmpty()) rows.add(Row("Pasta vazia", emoji = "📭"))
@@ -606,7 +657,7 @@ class MainActivity : Activity() {
         val col = vcol(0)
         content.addView(col)
         val groups = scan.junkGroups().filter { it.items.isNotEmpty() }
-        col.addView(info("Coisas escondidas ou esquecidas que ocupam espaço. Toque no título de um grupo pra marcar tudo dele, ou marque item por item."))
+        col.addView(info("Coisas escondidas ou esquecidas que ocupam espaço. Toque no título de um grupo pra marcar tudo dele. Toque num item pra ver o conteúdo; caixinha (ou segurar) pra marcar."))
         val rows = ArrayList<Row>()
         if (groups.none { it.total > 0 }) rows.add(Row("Nenhum lixo encontrado 🎉", emoji = "✨"))
         for (g in groups) {
@@ -614,7 +665,7 @@ class MainActivity : Activity() {
                 g.total, emoji = g.emoji, header = true, onClick = { toggleGroup(g) }))
             for (it in g.items.take(300)) {
                 rows.add(Row(it.title, it.sub, it.size, key = it.path, emoji = it.emoji,
-                    onLong = { pathDetails(it.path, it.size, it.isDir) }))
+                    expand = it.path, expandDir = it.isDir))
             }
             if (g.items.size > 300) rows.add(Row("… e mais ${g.items.size - 300} itens (entram quando você marca o grupo)", emoji = "➕"))
         }
@@ -648,19 +699,6 @@ class MainActivity : Activity() {
     }
 
     // ================= Detalhes / abrir =================
-
-    private fun pathDetails(path: String, size: Long, isDir: Boolean) {
-        val f = File(path)
-        val b = AlertDialog.Builder(this)
-            .setTitle(f.name)
-            .setMessage("${if (isDir) "Pasta" else "Arquivo"}: ${prettyPath(path)}\n\nTamanho: ${fmt(size)}\nModificado: ${date(f.lastModified())}")
-            .setNegativeButton("Fechar", null)
-        val selected = path in AppState.selected
-        b.setPositiveButton(if (selected) "Desmarcar" else "Marcar p/ apagar") { _, _ -> toggle(path, size) }
-        if (!isDir) b.setNeutralButton("Abrir") { _, _ -> openFile(path) }
-        else b.setNeutralButton("Ver pasta") { _, _ -> AppState.scan?.dirIndex?.get(path)?.let { folderNode = it; showTab(2) } }
-        b.show()
-    }
 
     private fun openFile(path: String) {
         val uri = FileShareProvider.uriFor(path)
@@ -751,10 +789,23 @@ class MainActivity : Activity() {
             override fun getCount() = rows.size
             override fun getItem(position: Int) = rows[position]
             override fun getItemId(position: Int) = position.toLong()
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup?) = buildRow(rows[position])
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                val r = rows[position]
+                if (r === expandedRow) {
+                    expandedView?.let { v ->
+                        expandedCb?.isChecked = r.key != null && r.key in AppState.selected
+                        refreshSelBtn(r)
+                        (v.parent as? ViewGroup)?.takeIf { it !== lv }?.removeView(v)
+                        return v
+                    }
+                }
+                return buildRow(r)
+            }
         }
         lv.adapter = ad
         currentAdapter = ad
+        currentList = lv
+        currentRows = rows
         return lv
     }
 
@@ -801,11 +852,566 @@ class MainActivity : Activity() {
         h.background = if (r.header) ColorDrawable(CARD2) else ripple()
         h.setOnClickListener {
             val oc = r.onClick
-            if (oc != null) oc()
-            else if (key != null) { toggle(key, r.size); cb?.isChecked = key in AppState.selected }
+            when {
+                oc != null -> oc()
+                r.expand != null -> toggleExpand(r)
+                key != null -> { toggle(key, r.size); cb?.isChecked = key in AppState.selected }
+            }
         }
-        r.onLong?.let { ol -> h.setOnLongClickListener { ol(); true } }
-        return h
+        h.setOnLongClickListener {
+            val ol = r.onLong
+            when {
+                ol != null -> { ol(); true }
+                r.longExpands -> { toggleExpand(r); true }
+                key != null -> { toggle(key, r.size); cb?.isChecked = key in AppState.selected; true }
+                else -> false
+            }
+        }
+        if (r !== expandedRow) return h
+
+        // Linha aberta: linha + visualizador embaixo
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF12121A.toInt())
+        }
+        wrap.addView(h)
+        wrap.addView(buildPanel(r))
+        expandedView = wrap
+        expandedCb = cb
+        return wrap
+    }
+
+    // ================= Visualizador (linha expandida) =================
+
+    private fun collapse() {
+        stopMedia()
+        expandedRow = null
+        expandedView = null
+        expandedCb = null
+        expandedSelBtn = null
+    }
+
+    private fun toggleExpand(r: Row) {
+        val was = expandedRow
+        collapse()
+        if (was !== r) expandedRow = r
+        currentAdapter?.notifyDataSetChanged()
+        if (expandedRow != null) ensureExpandedVisible()
+    }
+
+    /** Rola a lista pra mostrar o visualizador aberto inteiro (ou pelo menos o topo dele). */
+    private fun ensureExpandedVisible() {
+        val lv = currentList ?: return
+        val idx = currentRows.indexOfFirst { it === expandedRow }
+        if (idx < 0) return
+        lv.post {
+            val child = lv.getChildAt(idx - lv.firstVisiblePosition)
+            if (child == null) { lv.setSelectionFromTop(idx, 0); return@post }
+            val overflow = child.bottom - lv.height
+            if (overflow > 0) lv.smoothScrollBy(minOf(overflow, child.top), 250)
+        }
+    }
+
+    private fun refreshSelBtn(r: Row) {
+        val key = r.key ?: return
+        expandedSelBtn?.text = if (key in AppState.selected) "☑️ Desmarcar" else "⬜ Marcar p/ apagar"
+    }
+
+    private fun buildPanel(r: Row): View {
+        val path = r.expand!!
+        val f = File(path)
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(12))
+        }
+        val body = FrameLayout(this).apply { background = rounded(0xFF08080C.toInt(), 10); setPadding(dp(10), dp(10), dp(10), dp(10)) }
+        body.addView(tv("Carregando… ⏳", 13f, SUB))
+        panel.addView(body, LinearLayout.LayoutParams(MATCH, WRAP))
+        panel.addView(tv("${prettyPath(path)}\n${fmt(r.size.coerceAtLeast(0))} • modificado em ${date(f.lastModified())}", 11f, SUB).apply {
+            setPadding(dp(2), dp(8), dp(2), dp(4))
+        })
+
+        val acts = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        acts.addView(button("✏️ Renomear", false) { renameDialog(path) })
+        acts.addView(button("📦 Mover/copiar", false) {
+            pickDestination("Mover/copiar \"${f.name}\"") { dest, move -> runTransfer(listOf(path), dest, move) }
+        })
+        if (!r.expandDir) acts.addView(button("↗ Abrir em outro app", false) { openFile(path) })
+        if (r.expandDir && currentTab != 2) acts.addView(button("📁 Abrir pasta", false) {
+            AppState.scan?.dirIndex?.get(path)?.let { folderNode = it; showTab(2) }
+        })
+        if (!r.expandDir && currentTab != 2) acts.addView(button("📁 Ver na pasta", false) {
+            AppState.scan?.fileIndex?.get(path)?.parent?.let { folderNode = it; showTab(2) }
+        })
+        r.key?.let { key ->
+            val b = button("", false) { toggle(key, r.size) }
+            expandedSelBtn = b
+            refreshSelBtn(r)
+            acts.addView(b)
+        }
+        panel.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(acts) })
+
+        fillPreview(body, f, r.expandDir)
+        return panel
+    }
+
+    private fun msgView(s: String) = tv(s, 13f, SUB)
+
+    /** Monta o conteúdo do visualizador. Trabalho pesado em segundo plano; a view é montada na tela. */
+    private fun fillPreview(body: FrameLayout, f: File, isDir: Boolean) {
+        val owner = expandedRow
+        fun show(make: () -> View) {
+            if (expandedRow !== owner) return
+            body.removeAllViews()
+            body.addView(try { make() } catch (e: Throwable) { msgView("Não consegui mostrar: ${e.message}") })
+            ensureExpandedVisible()
+        }
+        if (isDir) { show { dirPreview(f) }; return }
+        val cat = Cat.of(f.name)
+        val ext = extOf(f.name)
+        when {
+            cat == Cat.AUDIO -> { show { audioPreview(body, f) }; return }
+            cat == Cat.VIDEO -> thread {
+                val thumb = try { ThumbnailUtils.createVideoThumbnail(f, Size(960, 540), null) } catch (e: Throwable) { null }
+                ui.post { show { videoPreview(body, f, thumb) } }
+            }
+            cat == Cat.IMAGE -> thread {
+                val d = try { decodeImage(f) } catch (e: Throwable) { null }
+                ui.post { show { if (d == null) msgView("Não consegui abrir essa imagem") else imageView(d) } }
+            }
+            ext == "pdf" -> thread {
+                val res = try { renderPdf(f) } catch (e: Throwable) { null }
+                ui.post {
+                    show {
+                        if (res == null) msgView("Não consegui abrir esse PDF") else LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            addView(tv("Página 1 de ${res.second}", 12f, SUB))
+                            addView(imageView(android.graphics.drawable.BitmapDrawable(resources, res.first)), lpTop(6))
+                        }
+                    }
+                }
+            }
+            cat == Cat.APK -> thread {
+                val txt = apkInfo(f)
+                ui.post { show { apkView(f, txt) } }
+            }
+            ext in setOf("zip", "obb", "jar", "cbz", "epub") -> thread {
+                val txt = try {
+                    ZipFile(f).use { z ->
+                        val names = z.entries().asSequence().take(25).map { (if (it.isDirectory) "📁 " else "• ") + it.name }.toList()
+                        "📦 ${fmtN(z.size())} itens dentro:\n" + names.joinToString("\n") + (if (z.size() > 25) "\n…" else "")
+                    }
+                } catch (e: Throwable) { "Não consegui ler o conteúdo desse arquivo compactado." }
+                ui.post { show { monoView(txt) } }
+            }
+            else -> thread {
+                val txt = try {
+                    if (FileOps.isTextLike(f)) {
+                        val t = FileOps.tailLines(f, 25)
+                        if (t.isEmpty()) "(arquivo vazio)" else t
+                    } else null
+                } catch (e: Throwable) { null }
+                ui.post {
+                    show {
+                        if (txt == null) msgView("Sem pré-visualização pra esse tipo de arquivo (.${ext.ifEmpty { "?" }}).\nUse \"Abrir em outro app\" se quiser ver.")
+                        else LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            addView(tv("📝 Últimas 25 linhas:", 12f, SUB))
+                            addView(monoView(txt), lpTop(6))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun imageView(d: Drawable) = ImageView(this).apply {
+        adjustViewBounds = true
+        maxHeight = dp(460)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        setImageDrawable(d)
+        if (d is AnimatedImageDrawable) d.start()
+    }
+
+    private fun monoView(txt: String) = TextView(this).apply {
+        text = txt
+        typeface = Typeface.MONOSPACE
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        setTextColor(0xFFCDE7CD.toInt())
+    }
+
+    private fun decodeImage(f: File): Drawable =
+        ImageDecoder.decodeDrawable(ImageDecoder.createSource(f)) { dec, info, _ ->
+            val big = maxOf(info.size.width, info.size.height)
+            var s = 1
+            while (big / (s * 2) >= 1400) s *= 2
+            dec.setTargetSampleSize(s)
+        }
+
+    private fun renderPdf(f: File): Pair<Bitmap, Int> {
+        val pfd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
+        val r = PdfRenderer(pfd)
+        try {
+            val pg = r.openPage(0)
+            val w = 1080
+            val h = (w * pg.height / pg.width.toFloat()).toInt().coerceAtMost(4000)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(0xFFFFFFFF.toInt())
+            pg.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            pg.close()
+            return bmp to r.pageCount
+        } finally {
+            r.close()
+        }
+    }
+
+    private class ApkTxt(val label: String, val text: String, val icon: Drawable?)
+
+    @Suppress("DEPRECATION")
+    private fun apkInfo(f: File): ApkTxt {
+        val pm = packageManager
+        val pi = try { pm.getPackageArchiveInfo(f.path, 0) } catch (e: Throwable) { null }
+        val ai = pi?.applicationInfo ?: return ApkTxt(f.name, "Instalador (não consegui ler os detalhes; pode ser .apks/.xapk).", null)
+        ai.sourceDir = f.path
+        ai.publicSourceDir = f.path
+        val label = try { ai.loadLabel(pm).toString() } catch (e: Throwable) { pi.packageName }
+        val icon = try { ai.loadIcon(pm) } catch (e: Throwable) { null }
+        val inst = try { pm.getPackageInfo(pi.packageName, 0).versionName } catch (e: Throwable) { null }
+        val t = "Versão do instalador: ${pi.versionName}\n" +
+            if (inst != null) "✅ Já está instalado (versão $inst): esse instalador pode ser apagado." else "Não está instalado no celular."
+        return ApkTxt(label, t, icon)
+    }
+
+    private fun apkView(f: File, a: ApkTxt) = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        a.icon?.let { addView(ImageView(this@MainActivity).apply { setImageDrawable(it) }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { rightMargin = dp(12) }) }
+        val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(tv(a.label, 15f, TXT, true))
+        col.addView(tv(a.text, 12f, SUB))
+        addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
+    }
+
+    private fun dirPreview(f: File): View {
+        val node = AppState.scan?.dirIndex?.get(f.path)?.takeIf { !it.deleted }
+        if (node?.locked == true) return msgView("🔒 Pasta bloqueada pelo Android. O tamanho dela aparece na aba Apps.")
+        val lines = ArrayList<String>()
+        val total: String
+        if (node != null) {
+            total = "📁 ${fmtN(node.count)} arquivos • ${fmt(node.size)}"
+            val items = node.dirs.filter { !it.deleted }.map { Triple("📁", it.name, it.size) } +
+                node.files.filter { !it.deleted }.map { Triple(it.cat.emoji, it.name, it.size) }
+            items.sortedByDescending { it.third }.take(12).forEach { lines.add("${it.first} ${it.second} — ${fmt(it.third)}") }
+            if (items.size > 12) lines.add("… e mais ${items.size - 12} itens")
+        } else {
+            val kids = f.listFiles()?.toList() ?: emptyList()
+            total = "📁 ${kids.size} itens"
+            kids.sortedBy { it.name.lowercase() }.take(12).forEach { lines.add((if (it.isDirectory) "📁 " else "• ") + it.name) }
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(tv(total, 13f, TXT, true))
+            addView(tv(if (lines.isEmpty()) "(vazia)" else "O que tem dentro (maiores primeiro):\n" + lines.joinToString("\n"), 12f, SUB), lpTop(4))
+        }
+    }
+
+    // ----- Áudio e vídeo -----
+
+    private fun stopMedia() {
+        ui.removeCallbacks(ticker)
+        mediaTick = null
+        try { mediaPlayer?.release() } catch (_: Throwable) {}
+        mediaPlayer = null
+        try { videoView?.stopPlayback() } catch (_: Throwable) {}
+        videoView = null
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun mmss(ms: Int): String {
+        val s = (ms.coerceAtLeast(0)) / 1000
+        return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s / 60) % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+    }
+
+    private fun mediaControls(isPlaying: () -> Boolean, toggle: () -> Unit, pos: () -> Int, dur: () -> Int, seek: (Int) -> Unit): View {
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, 0) }
+        val play = tv("⏸", 26f, TXT).apply { setPadding(dp(4), 0, dp(10), 0) }
+        val sb = SeekBar(this).apply {
+            progressTintList = ColorStateList.valueOf(ACCENT)
+            thumbTintList = ColorStateList.valueOf(ACCENT)
+        }
+        val time = tv("0:00 / 0:00", 12f, SUB)
+        play.setOnClickListener { toggle(); play.text = if (isPlaying()) "⏸" else "▶️" }
+        sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { if (fromUser) seek(p) }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        row.addView(play)
+        row.addView(sb, LinearLayout.LayoutParams(0, WRAP, 1f))
+        row.addView(time)
+        mediaTick = {
+            val d = dur()
+            if (d > 0) { sb.max = d; sb.progress = pos() }
+            time.text = "${mmss(pos())} / ${mmss(d)}"
+            play.text = if (isPlaying()) "⏸" else "▶️"
+        }
+        ui.removeCallbacks(ticker)
+        ui.post(ticker)
+        return row
+    }
+
+    private fun audioPreview(body: FrameLayout, f: File): View {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(tv("🎵 ${f.name}", 14f, TXT, true))
+        col.addView(button("▶️ Tocar aqui", true) {
+            stopMedia()
+            val mp = MediaPlayer()
+            try {
+                mp.setDataSource(f.path)
+                mp.prepare()
+                mp.start()
+            } catch (e: Throwable) {
+                mp.release(); toast("Não consegui tocar esse áudio"); return@button
+            }
+            mediaPlayer = mp
+            col.removeAllViews()
+            col.addView(tv("🎵 ${f.name}", 14f, TXT, true))
+            col.addView(mediaControls(
+                isPlaying = { try { mp.isPlaying } catch (e: Throwable) { false } },
+                toggle = { try { if (mp.isPlaying) mp.pause() else mp.start() } catch (_: Throwable) {} },
+                pos = { try { mp.currentPosition } catch (e: Throwable) { 0 } },
+                dur = { try { mp.duration } catch (e: Throwable) { 0 } },
+                seek = { try { mp.seekTo(it) } catch (_: Throwable) {} },
+            ))
+        }, lpTop(8))
+        return col
+    }
+
+    private fun videoPreview(body: FrameLayout, f: File, thumb: Bitmap?): View {
+        val aspect = if (thumb != null && thumb.height > 0) thumb.width.toFloat() / thumb.height else 16f / 9
+        val frame = FrameLayout(this)
+        if (thumb != null) frame.addView(imageView(android.graphics.drawable.BitmapDrawable(resources, thumb)),
+            FrameLayout.LayoutParams(MATCH, WRAP))
+        else frame.addView(msgView("🎬 ${f.name}"))
+        val playBtn = button("▶️ Tocar aqui", true) {}
+        frame.addView(playBtn, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(frame) }
+        playBtn.setOnClickListener {
+            stopMedia()
+            val w = (body.width - body.paddingLeft - body.paddingRight).takeIf { it > 0 } ?: (resources.displayMetrics.widthPixels - dp(44))
+            val h = (w / aspect).toInt().coerceAtMost(dp(480))
+            val vv = VideoView(this)
+            videoView = vv
+            col.removeAllViews()
+            val holder = FrameLayout(this)
+            holder.addView(vv, FrameLayout.LayoutParams(MATCH, h, Gravity.CENTER))
+            col.addView(holder, LinearLayout.LayoutParams(MATCH, h))
+            col.addView(mediaControls(
+                isPlaying = { vv.isPlaying },
+                toggle = { if (vv.isPlaying) vv.pause() else vv.start() },
+                pos = { vv.currentPosition },
+                dur = { vv.duration.coerceAtLeast(0) },
+                seek = { vv.seekTo(it) },
+            ))
+            vv.setOnErrorListener { _, _, _ -> toast("Não consegui tocar esse vídeo aqui; tente \"Abrir em outro app\""); true }
+            vv.setVideoPath(f.path)
+            vv.setOnPreparedListener { vv.start() }
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            ensureExpandedVisible()
+        }
+        return col
+    }
+
+    // ================= Gerenciar: renomear / mover / copiar =================
+
+    private fun nameInput(initial: String, selectUntilExt: Boolean): EditText = EditText(this).apply {
+        setText(initial)
+        setSingleLine()
+        setTextColor(TXT)
+        val dot = initial.lastIndexOf('.')
+        if (selectUntilExt && dot > 0) setSelection(0, dot) else selectAll()
+    }
+
+    private fun padded(v: View) = FrameLayout(this).apply {
+        setPadding(dp(20), dp(8), dp(20), 0)
+        addView(v)
+    }
+
+    private fun renameDialog(path: String) {
+        val f = File(path)
+        val et = nameInput(f.name, !f.isDirectory)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(if (f.isDirectory) "Renomear pasta" else "Renomear arquivo")
+            .setView(padded(et))
+            .setPositiveButton("Renomear", null)
+            .setNegativeButton("Cancelar", null)
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val newName = et.text.toString().trim()
+                if (newName == f.name) { dlg.dismiss(); return@setOnClickListener }
+                val oldMedia = FileOps.listForMediaScan(f)
+                try {
+                    val t = FileOps.rename(f, newName)
+                    AppState.scan?.let { s -> s.removePath(path); s.addPath(t.absolutePath) }
+                    AppState.selected.remove(path)?.let { AppState.selected[t.absolutePath] = it }
+                    mediaScan(oldMedia + FileOps.listForMediaScan(t))
+                    dlg.dismiss()
+                    toast("Renomeado para \"${t.name}\" ✅")
+                    showTab(currentTab)
+                } catch (e: IOException) {
+                    et.error = e.message
+                }
+            }
+        }
+        dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dlg.show()
+    }
+
+    private fun mediaScan(paths: List<String>) {
+        if (paths.isEmpty()) return
+        try { MediaScannerConnection.scanFile(applicationContext, paths.toTypedArray(), null, null) } catch (_: Throwable) {}
+    }
+
+    /** Seletor de pasta de destino (memória interna ou cartão SD), com "criar pasta nova". */
+    private fun pickDestination(title: String, onPick: (File, Boolean) -> Unit) {
+        val vols = storageRoots()
+        val sd = vols.firstOrNull { it.first.startsWith("Cartão") }
+        var volRoot = (sd ?: vols.first()).second
+        var cur = volRoot
+
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
+        val volRow = LinearLayout(this)
+        val volChips = ArrayList<Pair<TextView, File>>()
+        val pathTv = tv("", 13f, TXT, true).apply { setPadding(0, dp(8), 0, dp(4)) }
+        val lv = ListView(this)
+        lateinit var refresh: () -> Unit
+        for ((label, dir) in vols) {
+            val c = chip(if (label.startsWith("Cartão")) "💾 Cartão de memória" else "📱 Memória interna", false) {
+                volRoot = dir; cur = dir; refresh()
+            }
+            volChips.add(c to dir)
+            volRow.addView(c)
+        }
+        box.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(volRow) })
+        if (sd == null) box.addView(tv("Nenhum cartão de memória encontrado. Coloque o cartão e escaneie de novo.", 12f, SUB).apply { setPadding(0, dp(6), 0, 0) })
+        box.addView(pathTv)
+        box.addView(lv, LinearLayout.LayoutParams(MATCH, dp(320)))
+
+        refresh = {
+            volChips.forEach { (c, d) -> styleChip(c, d == volRoot) }
+            pathTv.text = "📍 " + prettyPath(cur.absolutePath)
+            val items = ArrayList<Pair<String, () -> Unit>>()
+            if (cur != volRoot) items.add("⬆  Voltar" to { cur.parentFile?.let { cur = it }; refresh() })
+            items.add("➕  Criar pasta nova aqui" to {
+                newFolderDialog(cur) { created -> cur = created; refresh() }
+            })
+            val subs = cur.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name.lowercase() } ?: emptyList()
+            for (d in subs) items.add((if (d.name.startsWith(".")) "👻  " else "📁  ") + d.name to { cur = d; refresh() })
+            lv.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, items.map { it.first })
+            lv.setOnItemClickListener { _, _, pos, _ -> items[pos].second() }
+        }
+        refresh()
+
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("Mover aqui") { _, _ -> onPick(cur, true) }
+            .setNeutralButton("Copiar aqui") { _, _ -> onPick(cur, false) }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun newFolderDialog(parent: File, onCreated: (File) -> Unit) {
+        val et = nameInput("Nova pasta", false)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Nome da pasta nova")
+            .setView(padded(et))
+            .setPositiveButton("Criar", null)
+            .setNegativeButton("Cancelar", null)
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = et.text.toString().trim()
+                val err = FileOps.validName(name)
+                val d = File(parent, name)
+                when {
+                    err != null -> et.error = err
+                    d.exists() -> et.error = "Já existe"
+                    !d.mkdirs() -> et.error = "Não consegui criar aqui"
+                    else -> { dlg.dismiss(); onCreated(d) }
+                }
+            }
+        }
+        dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dlg.show()
+    }
+
+    private fun moveSelected() {
+        val paths = effectiveSelection()
+        if (paths.isEmpty()) return
+        pickDestination("Mover/copiar ${paths.size} item(ns)") { dest, move -> runTransfer(paths, dest, move) }
+    }
+
+    private fun runTransfer(paths: List<String>, dest: File, move: Boolean) {
+        collapse()
+        currentAdapter?.notifyDataSetChanged()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(16), dp(20), dp(8)) }
+        val label = tv("Preparando…", 13f, TXT)
+        val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000; progressTintList = ColorStateList.valueOf(ACCENT)
+        }
+        box.addView(label)
+        box.addView(pb, lpTop(10))
+        val dlg = AlertDialog.Builder(this).setTitle(if (move) "Movendo… 📦" else "Copiando… 📋").setView(box).setCancelable(false).show()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        thread {
+            var ok = 0
+            var bytes = 0L
+            val errors = ArrayList<String>()
+            val moved = ArrayList<Pair<String, String>>()
+            val toScan = ArrayList<String>()
+            var last = 0L
+            paths.forEachIndexed { i, p ->
+                val src = File(p)
+                val oldMedia = if (move) FileOps.listForMediaScan(src) else emptyList()
+                try {
+                    val t = FileOps.transfer(src, dest, move) { done, total ->
+                        val now = System.currentTimeMillis()
+                        if (now - last > 150) {
+                            last = now
+                            ui.post {
+                                label.text = "(${i + 1}/${paths.size}) ${src.name}\n${fmt(done)} de ${fmt(total)}"
+                                pb.progress = (done * 1000 / total.coerceAtLeast(1)).toInt()
+                            }
+                        }
+                    }
+                    ok++
+                    bytes += FileOps.sizeOf(t)
+                    moved.add(p to t.absolutePath)
+                    toScan.addAll(oldMedia)
+                    toScan.addAll(FileOps.listForMediaScan(t))
+                } catch (e: Exception) {
+                    errors.add("${src.name}: ${e.message}")
+                }
+            }
+            mediaScan(toScan)
+            ui.post {
+                AppState.scan?.let { s ->
+                    for ((old, new) in moved) {
+                        if (move) s.removePath(old)
+                        s.addPath(new)
+                    }
+                }
+                if (move) moved.forEach { AppState.selected.remove(it.first) }
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                dlg.dismiss()
+                var msg = "${if (move) "Movidos" else "Copiados"}: $ok (${fmt(bytes)})\nPara: ${prettyPath(dest.absolutePath)}"
+                if (errors.isNotEmpty()) msg += "\n\n⚠️ Não deu certo com ${errors.size}:\n" + errors.take(5).joinToString("\n") { "• $it" }
+                AlertDialog.Builder(this).setTitle(if (errors.isEmpty()) "Pronto! ✅" else "Terminou com avisos")
+                    .setMessage(msg).setPositiveButton("OK", null).show()
+                showTab(currentTab)
+            }
+        }
     }
 
     // ================= Helpers de UI =================
