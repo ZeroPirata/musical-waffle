@@ -42,14 +42,14 @@ fun extOf(name: String): String {
     return if (dot < 0 || dot == name.length - 1) "" else name.substring(dot + 1).lowercase()
 }
 
-enum class Cat(val label: String, val emoji: String, val color: Int) {
-    VIDEO("Vídeos", "🎬", 0xFFE53950.toInt()),
-    IMAGE("Fotos e imagens", "🖼️", 0xFFFFA726.toInt()),
-    AUDIO("Áudios e músicas", "🎵", 0xFFAB47BC.toInt()),
-    DOC("Documentos", "📄", 0xFF42A5F5.toInt()),
-    APK("Instaladores (APK)", "📦", 0xFF66BB6A.toInt()),
-    ARCHIVE("Compactados", "🗜️", 0xFF26C6DA.toInt()),
-    OTHER("Outros arquivos", "❔", 0xFF8D8D9E.toInt());
+enum class Cat(val label: String, val icon: Int, val color: Int) {
+    VIDEO("Vídeos", R.drawable.ic_video, 0xFFF2685E.toInt()),
+    IMAGE("Imagens", R.drawable.ic_image, 0xFFF5B748.toInt()),
+    AUDIO("Áudio", R.drawable.ic_audio, 0xFFB07CF0.toInt()),
+    DOC("Documentos", R.drawable.ic_doc, 0xFF4FA3F7.toInt()),
+    APK("Instaladores APK", R.drawable.ic_apk, 0xFF5BCB8A.toInt()),
+    ARCHIVE("Compactados", R.drawable.ic_archive, 0xFF3CC6C9.toInt()),
+    OTHER("Outros", R.drawable.ic_file, 0xFF8A93A6.toInt());
 
     companion object {
         private val map = HashMap<String, Cat>().apply {
@@ -102,9 +102,9 @@ class FileEntry(val path: String, val name: String, val size: Long, val modified
     fun insideHidden() = hidden || parent.insideHidden()
 }
 
-class JunkItem(val path: String, val title: String, val sub: String, val size: Long, val emoji: String, val isDir: Boolean)
+class JunkItem(val path: String, val title: String, val sub: String, val size: Long, val icon: Int, val isDir: Boolean)
 
-class JunkGroup(val emoji: String, val title: String, val desc: String, val items: List<JunkItem>) {
+class JunkGroup(val icon: Int, val color: Int, val title: String, val desc: String, val items: List<JunkItem>) {
     val total: Long = items.sumOf { it.size }
 }
 
@@ -198,43 +198,43 @@ class ScanResult {
         val liveFiles = live()
         val groups = ArrayList<JunkGroup>()
 
-        fun dirItem(d: DirNode, emoji: String) =
-            JunkItem(d.path, d.name, "${fmtN(d.count)} arquivos • ${prettyPath(d.parent?.path ?: d.path)}", d.size, emoji, true)
+        fun dirItem(d: DirNode, icon: Int) =
+            JunkItem(d.path, d.name, "${fmtN(d.count)} arq · ${prettyPath(d.parent?.path ?: d.path)}", d.size, icon, true)
 
-        fun fileItem(f: FileEntry, emoji: String, extra: String = "") =
-            JunkItem(f.path, f.name, "${prettyPath(f.parent.path)} • ${date(f.modified)}$extra", f.size, emoji, false)
+        fun fileItem(f: FileEntry, icon: Int, extra: String = "") =
+            JunkItem(f.path, f.name, "${prettyPath(f.parent.path)} · ${date(f.modified)}$extra", f.size, icon, false)
 
         // 1. Lixeiras escondidas
         val trashNames = setOf(".trash", ".trashes", ".recycle", ".recyclebin", "recycle bin", ".recycle bin",
             "lixeira", ".lixeira", ".trashbin", ".deleted", "recentlydeleted", ".recentlydeleted")
         val trash = ArrayList<JunkItem>()
         liveDirs.filter { it.name.lowercase() in trashNames && it.size > 0 && !it.hasAncestor { a -> a.name.lowercase() in trashNames } }
-            .sortedByDescending { it.size }.forEach { trash.add(dirItem(it, "🗑️")) }
+            .sortedByDescending { it.size }.forEach { trash.add(dirItem(it, R.drawable.ic_delete_sweep)) }
         liveFiles.filter { it.name.startsWith(".trashed-") || it.name.startsWith(".pending-") }
-            .sortedByDescending { it.size }.forEach { trash.add(fileItem(it, "🗑️")) }
-        groups.add(JunkGroup("🗑️", "Lixeiras escondidas",
-            "Arquivos que você \"apagou\" mas ficaram guardados escondidos (arquivos .trashed-, pastas .Trash).", trash))
+            .sortedByDescending { it.size }.forEach { trash.add(fileItem(it, R.drawable.ic_delete_sweep)) }
+        groups.add(JunkGroup(R.drawable.ic_delete_sweep, 0xFFF0566A.toInt(), "Lixeiras ocultas",
+            "Itens excluídos que continuam ocupando espaço (arquivos .trashed-, pastas .Trash).", trash))
 
         // 2. Miniaturas e cache
         val cacheNames = setOf(".thumbnails", "thumbnails", ".thumbnail", ".thumbs", "thumbs", ".thumbcache",
             ".cache", "cache", "caches", ".tmp", "tmp", "temp", ".temp", ".logs", "logs", "log")
         val caches = liveDirs.filter { it.name.lowercase() in cacheNames && it.size > 0 && !it.hasAncestor { a -> a.name.lowercase() in cacheNames } }
-            .sortedByDescending { it.size }.map { dirItem(it, "🧹") }
-        groups.add(JunkGroup("🧹", "Miniaturas, cache e temporários",
-            "Pastas de miniaturas/cache/temp. Podem ser apagadas: os apps recriam só o que precisarem.", caches))
+            .sortedByDescending { it.size }.map { dirItem(it, R.drawable.ic_broom) }
+        groups.add(JunkGroup(R.drawable.ic_broom, 0xFFF5B748.toInt(), "Miniaturas e cache",
+            "Pastas de miniaturas, cache e temp. Seguras de remover: os apps recriam o necessário.", caches))
 
         // 3. Mídia de WhatsApp / Telegram
         val msg = ArrayList<JunkItem>()
         for (d in liveDirs) {
             if (d.name == "Media" && d.parent?.name?.startsWith("WhatsApp") == true) {
-                d.dirs.filter { !it.deleted && it.size > 0 }.forEach { msg.add(dirItem(it, "💬")) }
+                d.dirs.filter { !it.deleted && it.size > 0 }.forEach { msg.add(dirItem(it, R.drawable.ic_chat)) }
             } else if (d.name.equals("Telegram", true) && !d.hasAncestor { it.name.equals("Telegram", true) }) {
-                d.dirs.filter { !it.deleted && it.size > 0 }.forEach { msg.add(dirItem(it, "✈️")) }
+                d.dirs.filter { !it.deleted && it.size > 0 }.forEach { msg.add(dirItem(it, R.drawable.ic_send)) }
             }
         }
         msg.sortByDescending { it.size }
-        groups.add(JunkGroup("💬", "Mídias do WhatsApp / Telegram",
-            "Vídeos, fotos, áudios, status (.Statuses) e figurinhas recebidos. A pasta \"Sent\" são os que você enviou.", msg))
+        groups.add(JunkGroup(R.drawable.ic_chat, 0xFF5BCB8A.toInt(), "Mídias de mensageiros",
+            "WhatsApp e Telegram: vídeos, fotos, áudios, status (.Statuses) e figurinhas. \"Sent\" contém o que foi enviado.", msg))
 
         // 4. Duplicados
         val dups = ArrayList<JunkItem>()
@@ -242,37 +242,37 @@ class ScanResult {
             val l = g.filter { !it.deleted }
             if (l.size < 2) continue
             val original = l[0]
-            l.drop(1).forEach { dups.add(fileItem(it, "👯", "\nCópia de: ${prettyPath(original.path)}")) }
+            l.drop(1).forEach { dups.add(fileItem(it, R.drawable.ic_copy, "\ncópia de ${prettyPath(original.path)}")) }
         }
         dups.sortByDescending { it.size }
-        groups.add(JunkGroup("👯", "Arquivos duplicados",
-            "Cópias com o mesmo conteúdo. Mantemos o mais antigo (original) fora da lista; aqui só aparecem as cópias.", dups))
+        groups.add(JunkGroup(R.drawable.ic_copy, 0xFF4FA3F7.toInt(), "Arquivos duplicados",
+            "Mesmo conteúdo em mais de um lugar. O mais antigo (original) fica fora da lista.", dups))
 
         // 5. Instaladores APK
-        val apks = liveFiles.filter { it.cat == Cat.APK }.sortedByDescending { it.size }.map { fileItem(it, "📦") }
-        groups.add(JunkGroup("📦", "Instaladores APK",
-            "Arquivos de instalação. Se o app já está instalado, o instalador não serve mais pra nada.", apks))
+        val apks = liveFiles.filter { it.cat == Cat.APK }.sortedByDescending { it.size }.map { fileItem(it, R.drawable.ic_apk) }
+        groups.add(JunkGroup(R.drawable.ic_apk, 0xFF5BCB8A.toInt(), "Instaladores APK",
+            "Arquivos de instalação. Com o app já instalado, o instalador é dispensável.", apks))
 
         // 6. Pastas escondidas
         val hiddenDirs = liveDirs.filter {
             it.hidden && it.size > 0 && !it.locked && it.parent?.insideHidden() != true &&
                 it.name.lowercase() !in cacheNames && it.name.lowercase() !in trashNames
-        }.sortedByDescending { it.size }.map { dirItem(it, "👻") }
-        groups.add(JunkGroup("👻", "Pastas escondidas (começam com ponto)",
-            "Normalmente invisíveis no app Meus Arquivos. Algumas são configurações de apps: apague as grandes que você reconhecer.", hiddenDirs))
+        }.sortedByDescending { it.size }.map { dirItem(it, R.drawable.ic_hidden) }
+        groups.add(JunkGroup(R.drawable.ic_hidden, 0xFFB07CF0.toInt(), "Pastas ocultas",
+            "Nome começa com ponto; invisíveis no Meus Arquivos. Algumas guardam configurações de apps: remova as que reconhecer.", hiddenDirs))
 
         // 7. Arquivos escondidos
         val hiddenFiles = liveFiles.filter {
             it.hidden && it.size > 0 && !it.parent.insideHidden() &&
                 !it.name.startsWith(".trashed-") && !it.name.startsWith(".pending-")
-        }.sortedByDescending { it.size }.map { fileItem(it, "👻") }
-        groups.add(JunkGroup("🫥", "Arquivos escondidos", "Arquivos soltos com nome começando por ponto.", hiddenFiles))
+        }.sortedByDescending { it.size }.map { fileItem(it, R.drawable.ic_hidden) }
+        groups.add(JunkGroup(R.drawable.ic_hidden, 0xFFB07CF0.toInt(), "Arquivos ocultos", "Arquivos com nome iniciado por ponto, fora de pastas ocultas.", hiddenFiles))
 
         // 8. Logs e temporários
         val junkExt = setOf("log", "tmp", "temp", "bak", "old", "dmp", "chck", "crdownload", "part", "partial", "download", "trace")
-        val logs = liveFiles.filter { extOf(it.name) in junkExt }.sortedByDescending { it.size }.map { fileItem(it, "📝") }
-        groups.add(JunkGroup("📝", "Logs, backups velhos e downloads incompletos",
-            "Arquivos .log, .tmp, .bak, downloads que não terminaram (.crdownload, .part).", logs))
+        val logs = liveFiles.filter { extOf(it.name) in junkExt }.sortedByDescending { it.size }.map { fileItem(it, R.drawable.ic_log) }
+        groups.add(JunkGroup(R.drawable.ic_log, 0xFF8A93A6.toInt(), "Logs e temporários",
+            "Arquivos .log, .tmp, .bak e downloads incompletos (.crdownload, .part).", logs))
 
         // 9. Pastas vazias
         val std = setOf("Android", "DCIM", "Download", "Pictures", "Music", "Movies", "Documents", "Alarms",
@@ -281,8 +281,8 @@ class ScanResult {
             val p = d.parent
             d.count == 0 && !d.locked && p != null && !d.isUnderAndroidDir() &&
                 !(p.parent == null && d.name in std) && (p.count > 0 || p.parent == null)
-        }.sortedBy { it.path }.map { dirItem(it, "📂") }
-        groups.add(JunkGroup("📂", "Pastas vazias", "Não ocupam espaço quase nenhum, mas deixam tudo bagunçado.", empties))
+        }.sortedBy { it.path }.map { dirItem(it, R.drawable.ic_folder_open) }
+        groups.add(JunkGroup(R.drawable.ic_folder_open, 0xFF8A93A6.toInt(), "Pastas vazias", "Ocupam espaço desprezível; removê-las só organiza.", empties))
 
         return groups
     }

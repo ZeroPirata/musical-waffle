@@ -51,7 +51,7 @@ class FileOpsTest {
 
     @Test fun renameWorksAndRejectsBadNames() {
         val f = file(tmp.root, "20231105_221133_feio.mp4", "v")
-        val t = FileOps.rename(f, "Show Babymetal.mp4")
+        val t = FileOps.rename(f, "Viagem praia 2023.mp4")
         assertTrue(t.exists()); assertFalse(f.exists())
         try { FileOps.rename(t, "a/b"); fail() } catch (e: IOException) {}
         file(tmp.root, "outro.mp4", "x")
@@ -97,10 +97,10 @@ class FileOpsTest {
 
         // renomear arquivo
         val a = File(root, "DCIM/Camera/a.mp4")
-        val renamed = FileOps.rename(a, "Show.mp4")
+        val renamed = FileOps.rename(a, "Viagem.mp4")
         res.removePath(a.absolutePath); res.addPath(renamed.absolutePath)
         assertEquals(18L, node.size)
-        assertEquals(1, res.live().count { it.name == "Show.mp4" })
+        assertEquals(1, res.live().count { it.name == "Viagem.mp4" })
         assertEquals(10L, res.dirIndex[File(root, "DCIM").absolutePath]!!.size)
 
         // mover pasta para uma pasta nova (que ainda não estava na árvore)

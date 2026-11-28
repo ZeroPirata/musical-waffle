@@ -1,56 +1,54 @@
-# LimpaA54 🤘
+# LimpaA54
 
-App Android para descobrir o que está pesando no celular (feito pensando no Samsung Galaxy A54) e apagar direto pelo app.
+Analisador de armazenamento para Android (feito para o Samsung Galaxy A54): mostra o que ocupa espaço,
+inclusive itens ocultos, e permite visualizar, renomear, mover para o cartão de memória ou excluir.
 
 ## Instalar
 
-1. Baixe `apk/LimpaA54.apk` no celular.
-2. Abra o arquivo. Se pedir, permita "Instalar apps desconhecidos" para o navegador / Meus Arquivos.
-3. Se o Play Protect avisar, toque em "Mais detalhes" → "Instalar mesmo assim" (o app não é da Play Store).
+1. Baixe `apk/LimpaA54.apk` no celular e abra.
+2. Se pedir, permita "Instalar apps desconhecidos". Se o Play Protect avisar: "Mais detalhes" → "Instalar mesmo assim".
+3. Versões novas instalam por cima da anterior (mesma assinatura).
 
-## Primeiro uso
+## Permissões
 
-1. **Acesso a todos os arquivos** – obrigatório para enxergar tudo, inclusive pastas escondidas.
-2. **Acesso aos dados de uso** – para ver o tamanho de cada app (app + dados + cache) e há quanto tempo não é usado.
-   Se aparecer "configuração restrita": Configurações → Aplicativos → LimpaA54 → ⋮ → *Permitir configurações restritas*.
-3. Toque em **Escanear o celular inteiro**.
+- **Acesso a todos os arquivos**: necessário para ler todas as pastas, inclusive as ocultas.
+- **Acesso aos dados de uso**: mede cada app (instalação, dados, cache) e o último uso.
+  Se aparecer "configuração restrita": Configurações → Aplicativos → LimpaA54 → ⋮ → Permitir configurações restritas.
 
-## Abas
+## Telas
 
-| Aba | O que mostra |
+| Aba | Conteúdo |
 |---|---|
-| 📊 Resumo | Espaço livre, quanto dá pra gravar no show, o que ocupa mais (por tipo) |
-| 📄 Arquivos | Os 500 maiores arquivos, com filtro por vídeo/foto/áudio/docs/APK/zip |
-| 📁 Pastas | Navegador de pastas ordenado por tamanho (inclui pastas escondidas) |
-| 📱 Apps | Todos os apps por tamanho → limpar cache/dados ou desinstalar |
-| 👻 Lixo e escondidos | Lixeiras escondidas (.trashed), miniaturas/cache, mídias do WhatsApp/Telegram, duplicados, APKs, pastas e arquivos escondidos, logs, pastas vazias |
+| Resumo | Gráfico de uso, distribuição por tipo (apps, vídeos, imagens…, sistema), potencial de limpeza, equivalência do espaço livre |
+| Arquivos | 500 maiores arquivos, com filtro por tipo |
+| Pastas | Navegador ordenado por tamanho, com trilha de navegação |
+| Apps | Apps por tamanho ou por tempo sem uso → limpar cache/dados, desinstalar |
+| Limpeza | Lixeiras ocultas, miniaturas/cache, mídias de mensageiros, duplicados, APKs, itens ocultos, logs, pastas vazias |
 
 ### Visualizador
 
-Toque num arquivo e a linha abre mostrando o conteúdo, sem sair do app. Só um fica aberto por vez:
-- fotos (inclusive GIF animado e HEIC), vídeos e áudios tocam ali mesmo
-- PDF mostra a 1ª página, ZIP mostra o que tem dentro, APK diz se o app já está instalado
-- texto e logs mostram as **últimas 25 linhas**
-- pastas mostram o que tem dentro (as maiores primeiro). Na aba Pastas, **segure** a pasta pra abrir o visualizador.
+Tocar em um item expande a linha com o conteúdo (um por vez): imagens, vídeo e áudio com reprodução,
+PDF (1ª página), ZIP (lista de entradas), APK (versão e se já está instalado), pastas (maiores itens)
+e texto/log (últimas 25 linhas, numeradas). Também mostra caminho, tamanho em bytes, data e tipo MIME.
 
 ### Gerenciar
 
-No visualizador, ou com vários itens marcados:
-- **✏️ Renomear**
-- **📦 Mover/copiar** para o **cartão de memória** ou outra pasta (dá pra criar pasta nova). Entre memória e cartão, o app copia, confere o tamanho e só então apaga o original.
-- **🗑 Apagar** (é permanente, não vai pra lixeira)
+Renomear, mover/copiar para o cartão de memória ou outra pasta (com criação de pasta) e excluir.
+Entre volumes, o app copia, confere o tamanho e só então remove o original.
 
-Marcar: caixinha, ou segurar o item.
+## Limites do Android (sem root)
 
-## Limites do Android (valem para qualquer app sem root)
+- `Android/data` e `Android/obb` não podem ser lidos; o tamanho aparece por app na aba Apps.
+- Cache de outros apps só pode ser limpo pela tela do próprio app (o LimpaA54 abre essa tela).
+- A lixeira da Galeria fica dentro da Galeria.
 
-- `Android/data` e `Android/obb` são bloqueados: o tamanho deles aparece por app na aba Apps.
-- Cache de outros apps não pode ser limpo automaticamente: o app abre a tela certa e você toca em "Limpar cache".
-- A lixeira da Galeria Samsung fica dentro da Galeria (☰ → Lixeira → Esvaziar).
-
-## Compilar
+## Desenvolvimento
 
 ```
 echo "sdk.dir=/caminho/do/android-sdk" > local.properties
-./gradlew assembleRelease
+./gradlew assembleRelease          # APK
+./gradlew testReleaseUnitTest      # testes
+# capturas de tela (Robolectric): -Dshots=<pasta de saída> [-DroboDir=<pasta com android-all>]
 ```
+
+Ícones: vetores (SVG/VectorDrawable) em `app/src/main/res/drawable/ic_*.xml`.

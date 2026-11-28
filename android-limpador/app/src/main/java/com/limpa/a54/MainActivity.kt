@@ -7,39 +7,36 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.Typeface
 import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaPlayer
 import android.media.MediaScannerConnection
 import android.media.ThumbnailUtils
-import android.os.ParcelFileDescriptor
-import android.util.Size
-import android.view.WindowManager
-import android.widget.ArrayAdapter
-import android.widget.EditText
-import android.widget.SeekBar
-import android.widget.VideoView
-import java.io.IOException
-import java.util.zip.ZipFile
-import android.graphics.Typeface
-import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.os.storage.StorageManager
 import android.provider.Settings
 import android.text.TextUtils
+import android.util.Size
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.BaseAdapter
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -47,27 +44,31 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.VideoView
 import java.io.File
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.zip.ZipFile
 import kotlin.concurrent.thread
-
-val BG = 0xFF0B0B10.toInt()
-val CARD = 0xFF17171F.toInt()
-val CARD2 = 0xFF241820.toInt()
-val ACCENT = 0xFFE0162B.toInt()
-val TXT = 0xFFF2F2F5.toInt()
-val SUB = 0xFF9A9AAE.toInt()
-val TRACK = 0xFF2A2A36.toInt()
 
 const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+
+/** Permissão "acesso a todos os arquivos". [forceAllFiles] só é usado nos testes de captura de tela. */
+var forceAllFiles: Boolean? = null
+fun hasAllFiles(): Boolean = forceAllFiles ?: try { Environment.isExternalStorageManager() } catch (e: Exception) { false }
 
 /** Estado que sobrevive a recriações da tela. */
 object AppState {
     var scan: ScanResult? = null
     var scanning = false
-    var scanStatus = "Começando…"
+    var scanStatus = "Iniciando…"
+    var scanTime = 0L
+    var scanMillis = 0L
     var apps: List<AppInfo>? = null
     var appsLoading = false
     val selected = LinkedHashMap<String, Long>()
@@ -78,11 +79,16 @@ class Row(
     val subtitle: String = "",
     val size: Long = -1,
     val key: String? = null,
-    val emoji: String = "",
-    val icon: (() -> Drawable?)? = null,
+    val icon: Int = 0,
+    val iconColor: Int = SUB,
+    val appIcon: (() -> Drawable?)? = null,
     val fraction: Float = -1f,
     val barColor: Int = ACCENT,
     val header: Boolean = false,
+    /** cabeçalho de grupo: texto de ação à direita (ex.: SELECIONAR TUDO) */
+    val headerAction: (() -> String)? = null,
+    val chevron: Boolean = false,
+    val monoSub: Boolean = true,
     val onClick: (() -> Unit)? = null,
     val onLong: (() -> Unit)? = null,
     /** Caminho que abre o visualizador ao tocar (ou segurar, se longExpands). */
@@ -91,14 +97,18 @@ class Row(
     val longExpands: Boolean = false,
 )
 
+private class Entry(val label: String, val icon: Int, val color: Int, val size: Long, val onClick: (() -> Unit)?)
+
+enum class Btn { PRIMARY, SECONDARY, DANGER, GHOST }
+
 class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var content: FrameLayout
     private lateinit var headerText: TextView
-    private lateinit var headerBar: ProgressBar
+    private lateinit var headerBar: SegmentBar
     private lateinit var selBar: LinearLayout
     private lateinit var selText: TextView
-    private val tabButtons = ArrayList<TextView>()
+    private val navItems = ArrayList<Triple<FrameLayout, ImageView, TextView>>()
     private var currentTab = 0
     private var currentAdapter: BaseAdapter? = null
     private var statusView: TextView? = null
@@ -139,53 +149,80 @@ class MainActivity : Activity() {
             ins
         }
 
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(10))
+        // Barra superior
+        val appBar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(12), dp(8), dp(8))
         }
-        header.addView(tv("LimpaA54 🤘", 22f, TXT, true))
-        headerText = tv("", 13f, SUB)
-        header.addView(headerText)
-        headerBar = bar(0f, ACCENT)
-        header.addView(headerBar, LinearLayout.LayoutParams(MATCH, dp(8)).apply { topMargin = dp(6) })
-        root.addView(header)
-
-        val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        val tabs = LinearLayout(this).apply { setPadding(dp(12), 0, dp(12), dp(8)) }
-        listOf("📊 Resumo", "📄 Arquivos", "📁 Pastas", "📱 Apps", "👻 Lixo e escondidos").forEachIndexed { i, t ->
-            val c = chip(t, false) { showTab(i) }
-            tabButtons.add(c)
-            tabs.addView(c)
-        }
-        hs.addView(tabs)
-        root.addView(hs)
+        appBar.addView(iconBox(R.drawable.ic_data_usage, ACCENT, 38, 22), LinearLayout.LayoutParams(dp(38), dp(38)).apply { rightMargin = dp(12) })
+        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titles.addView(tv("LimpaA54", 17f, TXT, true))
+        headerText = mono("", 10.5f, SUB)
+        titles.addView(headerText)
+        appBar.addView(titles, LinearLayout.LayoutParams(0, WRAP, 1f))
+        appBar.addView(iconButton(R.drawable.ic_refresh, "Analisar") { startScan() })
+        root.addView(appBar)
+        headerBar = SegmentBar(this)
+        root.addView(headerBar, LinearLayout.LayoutParams(MATCH, dp(5)).apply { setMargins(dp(16), dp(2), dp(16), dp(10)) })
+        root.addView(hairline())
 
         content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
+        // Barra de seleção
         selBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(CARD2)
-            setPadding(dp(14), dp(8), dp(10), dp(8))
+            setBackgroundColor(SURFACE2)
             visibility = View.GONE
         }
-        selText = tv("", 14f, TXT, true)
-        selBar.addView(selText)
-        val selBtns = LinearLayout(this).apply { gravity = Gravity.END; setPadding(0, dp(6), 0, 0) }
-        selBtns.addView(button("Desmarcar", false) {
+        selBar.addView(hairline())
+        val selRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(10), dp(8), dp(10)) }
+        val selCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        selCol.addView(label("Selecionados"))
+        selText = mono("", 14f, TXT, true)
+        selCol.addView(selText)
+        selRow.addView(selCol, LinearLayout.LayoutParams(0, WRAP, 1f))
+        selRow.addView(iconButton(R.drawable.ic_close, "Limpar seleção") {
             AppState.selected.clear(); updateSelBar(); currentAdapter?.notifyDataSetChanged()
         })
-        selBtns.addView(button("📦 Mover/copiar", false) { moveSelected() })
-        selBtns.addView(button("🗑 Apagar", true) { confirmDelete() })
-        selBar.addView(selBtns, LinearLayout.LayoutParams(MATCH, WRAP))
+        selRow.addView(button("Mover", R.drawable.ic_move, Btn.SECONDARY) { moveSelected() })
+        selRow.addView(button("Excluir", R.drawable.ic_delete, Btn.DANGER) { confirmDelete() })
+        selBar.addView(selRow)
         root.addView(selBar)
+
+        // Navegação inferior
+        root.addView(hairline())
+        val nav = LinearLayout(this).apply { setBackgroundColor(SURFACE); setPadding(0, dp(6), 0, dp(6)) }
+        listOf(
+            R.drawable.ic_pie to "Resumo",
+            R.drawable.ic_list to "Arquivos",
+            R.drawable.ic_folder to "Pastas",
+            R.drawable.ic_apps to "Apps",
+            R.drawable.ic_broom to "Limpeza",
+        ).forEachIndexed { i, (ic, name) ->
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setOnClickListener { showTab(i) }
+                background = ripple()
+            }
+            val pill = FrameLayout(this)
+            val iv = icon(ic, SUB, 22)
+            pill.addView(iv, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+            item.addView(pill, LinearLayout.LayoutParams(dp(56), dp(30)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+            val t = tv(name, 11f, SUB).apply { setPadding(0, dp(2), 0, 0); gravity = Gravity.CENTER }
+            item.addView(t, LinearLayout.LayoutParams(MATCH, WRAP))
+            navItems.add(Triple(pill, iv, t))
+            nav.addView(item, LinearLayout.LayoutParams(0, WRAP, 1f))
+        }
+        root.addView(nav)
 
         setContentView(root)
     }
 
     override fun onResume() {
         super.onResume()
-        val perms = Environment.isExternalStorageManager() to AppScanner.hasUsageAccess(this)
+        val perms = hasAllFiles() to AppScanner.hasUsageAccess(this)
         var rebuild = perms != lastPerms
         lastPerms = perms
         if (reloadAppsOnResume) {
@@ -218,7 +255,13 @@ class MainActivity : Activity() {
 
     private fun showTab(i: Int) {
         currentTab = i
-        tabButtons.forEachIndexed { idx, b -> styleChip(b, idx == i) }
+        navItems.forEachIndexed { idx, (pill, iv, t) ->
+            val active = idx == i
+            pill.background = if (active) rounded(withAlpha(ACCENT, 0x2E), 15) else null
+            iv.setColorFilter(if (active) ACCENT else SUB)
+            t.setTextColor(if (active) TXT else SUB)
+            t.typeface = if (active) MEDIUM else Typeface.DEFAULT
+        }
         collapse()
         content.removeAllViews()
         currentAdapter = null
@@ -236,27 +279,43 @@ class MainActivity : Activity() {
         updateHeader()
     }
 
-    private fun updateHeader() {
-        try {
-            val ssm = getSystemService(StorageStatsManager::class.java)
-            val total = ssm.getTotalBytes(StorageManager.UUID_DEFAULT)
-            val free = ssm.getFreeBytes(StorageManager.UUID_DEFAULT)
-            val used = total - free
-            headerText.text = "Usado ${fmt(used)} de ${fmt(total)} • Livre: ${fmt(free)}"
-            headerBar.progress = (used * 1000 / total.coerceAtLeast(1)).toInt()
-        } catch (e: Exception) {
-            headerText.text = "Não consegui ler o armazenamento"
-        }
-    }
+    private fun totalBytes(): Long = try {
+        getSystemService(StorageStatsManager::class.java).getTotalBytes(StorageManager.UUID_DEFAULT)
+    } catch (e: Exception) { 0L }
 
     private fun freeBytes(): Long = try {
         getSystemService(StorageStatsManager::class.java).getFreeBytes(StorageManager.UUID_DEFAULT)
     } catch (e: Exception) { 0L }
 
-    private fun usedBytes(): Long = try {
-        val ssm = getSystemService(StorageStatsManager::class.java)
-        ssm.getTotalBytes(StorageManager.UUID_DEFAULT) - ssm.getFreeBytes(StorageManager.UUID_DEFAULT)
-    } catch (e: Exception) { 0L }
+    private fun updateHeader() {
+        val total = totalBytes()
+        val free = freeBytes()
+        if (total <= 0) { headerText.text = "ARMAZENAMENTO INDISPONÍVEL"; return }
+        val used = total - free
+        headerText.text = "INTERNO  ${fmt(used)} / ${fmt(total)}  ·  LIVRE ${fmt(free)}"
+        val dist = distribution()
+        headerBar.segments = if (dist != null) dist.map { it.size.toFloat() / total to it.color }
+        else listOf(used.toFloat() / total to ACCENT)
+    }
+
+    /** Fatias do espaço usado (apps, tipos de arquivo, sistema). null se ainda não escaneou. */
+    private fun distribution(): List<Entry>? {
+        val scan = AppState.scan ?: return null
+        if (AppState.scanning) return null
+        val byCat = HashMap<Cat, Long>()
+        for (f in scan.live()) if (f.path.startsWith(scan.roots.first().path + "/")) byCat[f.cat] = (byCat[f.cat] ?: 0L) + f.size
+        val out = ArrayList<Entry>()
+        val apps = AppState.apps
+        val appsTotal = apps?.sumOf { it.total } ?: 0L
+        if (apps != null) out.add(Entry("Apps e dados", R.drawable.ic_apps, APPS_COLOR, appsTotal) { showTab(3) })
+        for (c in Cat.values()) out.add(Entry(c.label, c.icon, c.color, byCat[c] ?: 0L) { fileFilter = c; showTab(1) })
+        if (apps != null) {
+            val used = totalBytes() - freeBytes()
+            val files = scan.roots.first().size
+            out.add(Entry("Sistema e outros", R.drawable.ic_chip, SYSTEM_COLOR, (used - appsTotal - files).coerceAtLeast(0), null))
+        }
+        return out.sortedByDescending { it.size }
+    }
 
     // ================= Permissões =================
 
@@ -274,11 +333,11 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             safeStart(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
         }
-        toast("Procure \"LimpaA54\" na lista e ative")
+        toast("Localize \"LimpaA54\" na lista e ative")
     }
 
     private fun safeStart(i: Intent) {
-        try { startActivity(i) } catch (e: Exception) { toast("Não consegui abrir essa tela 😕") }
+        try { startActivity(i) } catch (e: Exception) { toast("Não foi possível abrir essa tela") }
     }
 
     // ================= Escaneamento =================
@@ -295,25 +354,24 @@ class MainActivity : Activity() {
 
     private fun startScan() {
         if (AppState.scanning) return
-        if (!Environment.isExternalStorageManager()) { requestAllFiles(); return }
+        if (!hasAllFiles()) { requestAllFiles(); return }
         AppState.scanning = true
-        AppState.scanStatus = "Começando…"
+        AppState.scanStatus = "Iniciando…"
         AppState.selected.clear()
         folderNode = null
         showTab(0)
         val roots = storageRoots()
+        val t0 = SystemClock.uptimeMillis()
         thread {
             val res = try {
-                ScanResult.scan(roots) { msg ->
-                    ui.post { AppState.scanStatus = msg; statusView?.text = msg }
-                }
-            } catch (e: Throwable) {
-                null
-            }
+                ScanResult.scan(roots) { msg -> ui.post { AppState.scanStatus = msg; statusView?.text = msg } }
+            } catch (e: Throwable) { null }
             ui.post {
                 AppState.scan = res
                 AppState.scanning = false
-                if (res == null) toast("Deu erro no escaneamento, tente de novo")
+                AppState.scanTime = System.currentTimeMillis()
+                AppState.scanMillis = SystemClock.uptimeMillis() - t0
+                if (res == null) toast("Falha na análise. Tente novamente.")
                 showTab(currentTab)
             }
         }
@@ -329,7 +387,7 @@ class MainActivity : Activity() {
             ui.post {
                 AppState.apps = l
                 AppState.appsLoading = false
-                if (currentTab == 3 || (currentTab == 0 && !AppState.scanning)) showTab(currentTab)
+                if (currentTab == 3 || (currentTab == 0 && !AppState.scanning)) showTab(currentTab) else updateHeader()
             }
         }
     }
@@ -338,152 +396,244 @@ class MainActivity : Activity() {
 
     private fun showSummary() {
         val col = vcol(dp(16))
-        val sv = ScrollView(this)
-        sv.addView(col)
-        content.addView(sv)
+        content.addView(ScrollView(this).apply { addView(col) })
         val scan = AppState.scan
+        val allFiles = hasAllFiles()
 
-        if (!Environment.isExternalStorageManager()) {
-            col.addView(card {
-                it.addView(tv("Passo 1: permitir acesso a todos os arquivos", 16f, TXT, true))
-                it.addView(tv("Sem isso o Android não deixa nenhum app enxergar seus arquivos (nem os escondidos). Na tela que abrir, ative \"Permitir gerenciar todos os arquivos\" e volte pra cá.", 13f, SUB))
-                it.addView(button("Conceder acesso aos arquivos", true) { requestAllFiles() }, lpTop(10))
-            })
-        }
-        if (!AppScanner.hasUsageAccess(this)) {
-            col.addView(card {
-                it.addView(tv("Passo 2: ver quanto cada app ocupa", 16f, TXT, true))
-                it.addView(tv("Permita o \"Acesso aos dados de uso\" pra mostrar o tamanho de cada app, os dados e o cache escondido deles.\n\nSe aparecer \"configuração restrita\": vá em Configurações → Aplicativos → LimpaA54 → ⋮ (três pontinhos) → \"Permitir configurações restritas\" e tente de novo.", 13f, SUB))
-                it.addView(button("Conceder acesso de uso", true) { requestUsage() }, lpTop(10))
-            })
-        }
+        if (!allFiles) col.addView(noticeCard(R.drawable.ic_lock, WARN, "Acesso a todos os arquivos",
+            "Necessário para ler todas as pastas, inclusive as ocultas. Na tela seguinte, ative \"Permitir gerenciar todos os arquivos\" e volte.",
+            "Conceder acesso") { requestAllFiles() })
+        if (!AppScanner.hasUsageAccess(this)) col.addView(noticeCard(R.drawable.ic_apps, WARN, "Acesso aos dados de uso",
+            "Permite medir cada app (instalação, dados e cache) e mostrar quando foi usado.\n\nSe aparecer \"configuração restrita\": Configurações → Aplicativos → LimpaA54 → menu ⋮ → Permitir configurações restritas.",
+            "Conceder acesso") { requestUsage() })
+
+        col.addView(overviewCard())
 
         if (AppState.scanning) {
             col.addView(card {
-                it.addView(tv("🔍 Escaneando o celular inteiro…", 16f, TXT, true))
-                val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                it.addView(label("Análise em andamento"))
+                it.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                     isIndeterminate = true
                     indeterminateTintList = ColorStateList.valueOf(ACCENT)
-                }
-                it.addView(pb, lpTop(8))
-                statusView = tv(AppState.scanStatus, 13f, SUB)
-                it.addView(statusView)
-                it.addView(tv("Pode levar 1–3 minutos se tiver muita coisa. Não feche o app.", 12f, SUB), lpTop(6))
+                }, lpTop(8))
+                statusView = mono(AppState.scanStatus, 11.5f, SUB)
+                it.addView(statusView, lpTop(4))
+                it.addView(tv("Pode levar alguns minutos com muitos arquivos. Mantenha o app aberto.", 12f, DIM), lpTop(8))
             })
-        } else if (Environment.isExternalStorageManager()) {
-            col.addView(button(if (scan == null) "🔍 Escanear o celular inteiro" else "🔄 Escanear de novo", true) { startScan() },
-                LinearLayout.LayoutParams(MATCH, dp(54)).apply { bottomMargin = dp(12) })
+        } else if (allFiles && scan == null) {
+            col.addView(card {
+                val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                top.addView(iconBox(R.drawable.ic_search, ACCENT, 44, 24), LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(14) })
+                val t = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                t.addView(tv("Análise completa do armazenamento", 15f, TXT, true))
+                t.addView(tv("Percorre memória interna e cartão SD, inclusive itens ocultos, e procura duplicados.", 12.5f, SUB))
+                top.addView(t, LinearLayout.LayoutParams(0, WRAP, 1f))
+                it.addView(top)
+                it.addView(button("Iniciar análise", R.drawable.ic_search, Btn.PRIMARY) { startScan() }, lpFull(14))
+            })
         }
 
-        // Card do show
-        val free = freeBytes()
-        col.addView(card {
-            it.addView(tv("🎤 Pro show", 16f, TXT, true))
-            val min4k = free / (360L * 1024 * 1024)
-            val minFhd = free / (130L * 1024 * 1024)
-            val photos = free / (4L * 1024 * 1024)
-            it.addView(tv("Livre agora: ${fmt(free)}\n≈ $min4k min de vídeo em 4K (30fps)\n≈ $minFhd min em Full HD (30fps)\n≈ ${fmtN(photos.toInt())} fotos", 14f, TXT), lpTop(6))
-            it.addView(tv("Estimativas aproximadas. Dica: na Câmera → ⚙️ ative \"Vídeos de alta eficiência\" (HEVC): os vídeos ficam quase com metade do tamanho.", 12f, SUB), lpTop(6))
-        })
-
-        if (scan != null) {
-            val live = scan.live()
-            val byCat = HashMap<Cat, Long>()
-            var hidden = 0L
-            for (f in live) {
-                byCat[f.cat] = (byCat[f.cat] ?: 0L) + f.size
-                if (f.insideHidden()) hidden += f.size
-            }
-            val used = usedBytes().coerceAtLeast(1)
-            val apps = AppState.apps
-            val appsTotal = apps?.sumOf { it.total } ?: 0L
-            val internalFiles = scan.roots.firstOrNull()?.size ?: 0L
-
-            col.addView(card { c ->
-                c.addView(tv("O que está ocupando espaço", 16f, TXT, true))
-                c.addView(tv("Toque numa linha pra ver os itens e apagar.", 12f, SUB))
-                val rows = ArrayList<Triple<Row, Long, Int>>()
-                if (apps != null) {
-                    rows.add(Triple(Row("Apps (instalação + dados + cache)", emoji = "📱", onClick = { showTab(3) }), appsTotal, 0xFF5C6BC0.toInt()))
-                } else if (AppScanner.hasUsageAccess(this)) {
-                    rows.add(Triple(Row("Apps (calculando…)", emoji = "📱", onClick = { showTab(3) }), 0L, 0xFF5C6BC0.toInt()))
-                } else {
-                    rows.add(Triple(Row("Apps (precisa do Passo 2)", emoji = "📱", onClick = { requestUsage() }), 0L, 0xFF5C6BC0.toInt()))
-                }
-                for (cat in Cat.values()) {
-                    rows.add(Triple(Row(cat.label, emoji = cat.emoji, onClick = { fileFilter = cat; showTab(1) }), byCat[cat] ?: 0L, cat.color))
-                }
-                rows.add(Triple(Row("…desses, escondidos", emoji = "👻", onClick = { showTab(4) }), hidden, 0xFF78909C.toInt()))
-                if (apps != null) {
-                    val sys = (used - appsTotal - internalFiles).coerceAtLeast(0)
-                    rows.add(Triple(Row("Sistema Android e outros (não dá pra apagar)", emoji = "⚙️"), sys, 0xFF546E7A.toInt()))
-                }
-                for ((r, size, color) in rows.sortedByDescending { it.second }) {
-                    c.addView(statRow(r.emoji, r.title, size, size.toFloat() / used, color, r.onClick))
-                }
-                c.addView(tv("${fmtN(live.size)} arquivos encontrados.", 12f, SUB), lpTop(8))
-            })
-
-            val junk = scan.junkGroups()
-            val junkTotal = junk.sumOf { it.total }
-            if (junkTotal > 0) {
-                col.addView(card {
-                    it.addView(tv("👻 Lixo e escondidos: ${fmt(junkTotal)}", 16f, TXT, true))
-                    it.addView(tv(junk.filter { g -> g.total > 0 }.sortedByDescending { g -> g.total }.take(5)
-                        .joinToString("\n") { g -> "${g.emoji} ${g.title}: ${fmt(g.total)}" }, 13f, SUB), lpTop(4))
-                    it.addView(button("Ver e limpar", true) { showTab(4) }, lpTop(10))
-                })
-            }
+        if (scan != null && !AppState.scanning) {
+            col.addView(distributionCard())
+            cleanupCard(scan)?.let { col.addView(it) }
         }
+        col.addView(capacityCard())
+        col.addView(tipsCard())
 
-        col.addView(card {
-            it.addView(tv("💡 Outros lugares que pesam muito", 16f, TXT, true))
-            it.addView(tv(
-                "• Lixeira da Galeria: Galeria → ☰ → Lixeira → Esvaziar (fica 30 dias guardado!)\n" +
-                    "• WhatsApp: Configurações → Armazenamento e dados → Gerenciar armazenamento\n" +
-                    "• Google Fotos: Perfil → \"Liberar espaço\" (apaga o que já tem backup)\n" +
-                    "• Spotify / YouTube / Netflix: downloads offline\n" +
-                    "• Cache de apps (Instagram, TikTok, Chrome): aba Apps → toque no app → Limpar cache\n" +
-                    "• Jogos que você não joga mais: aba Apps → Desinstalar",
-                13f, SUB), lpTop(6))
-            it.addView(button("Abrir armazenamento do Samsung", false) {
-                safeStart(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
-            }, lpTop(10))
-        })
+        if (scan != null && !AppState.scanning) {
+            val foot = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(2), dp(4), 0, dp(8)) }
+            val time = SimpleDateFormat("dd/MM HH:mm", PT_BR).format(Date(AppState.scanTime))
+            foot.addView(mono("ÚLTIMA ANÁLISE $time\n${fmtN(scan.files.size)} ARQ · ${"%.1f".format(PT_BR, AppState.scanMillis / 1000.0)} s", 10.5f, DIM),
+                LinearLayout.LayoutParams(0, WRAP, 1f))
+            foot.addView(button("Analisar de novo", R.drawable.ic_refresh, Btn.SECONDARY) { startScan() })
+            col.addView(foot)
+        }
     }
 
-    private fun statRow(emoji: String, label: String, size: Long, fraction: Float, color: Int, onClick: (() -> Unit)?): View {
-        val v = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(8), 0, dp(4))
-            if (onClick != null) {
-                setOnClickListener { onClick() }
-                background = ripple()
+    private fun overviewCard(): View = card { c ->
+        val total = totalBytes().coerceAtLeast(1)
+        val free = freeBytes()
+        val used = total - free
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val donut = DonutView(this)
+        val dist = distribution()
+        donut.segments = dist?.map { it.size.toFloat() / total to it.color } ?: listOf(used.toFloat() / total to ACCENT)
+        donut.centerTop = "${(used * 100 / total)}%"
+        donut.centerBottom = "USADO"
+        row.addView(donut, LinearLayout.LayoutParams(dp(118), dp(118)).apply { rightMargin = dp(18) })
+        val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        right.addView(label("Memória interna"))
+        right.addView(mono(fmt(used), 22f, TXT, true), lpTop(2))
+        right.addView(mono("de ${fmt(total)}", 11.5f, SUB))
+        val grid = LinearLayout(this).apply { setPadding(0, dp(10), 0, 0) }
+        grid.addView(kv("Livre", fmt(free), if (free < total / 10) DANGER else OK), LinearLayout.LayoutParams(0, WRAP, 1f))
+        val scan = AppState.scan
+        grid.addView(kv("Arquivos", if (scan != null) fmtN(scan.live().size) else "—", TXT), LinearLayout.LayoutParams(0, WRAP, 1f))
+        right.addView(grid)
+        row.addView(right, LinearLayout.LayoutParams(0, WRAP, 1f))
+        c.addView(row)
+        val sd = scan?.roots?.drop(1)
+        if (!sd.isNullOrEmpty()) {
+            c.addView(hairline(), lpTop(14))
+            for (r in sd) {
+                val f = File(r.path)
+                val t = f.totalSpace
+                val u = t - f.freeSpace
+                val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, 0) }
+                line.addView(iconBox(R.drawable.ic_sd, ACCENT, 32, 18), LinearLayout.LayoutParams(dp(32), dp(32)).apply { rightMargin = dp(12) })
+                val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                val top = LinearLayout(this)
+                top.addView(tv("Cartão de memória", 13.5f, TXT), LinearLayout.LayoutParams(0, WRAP, 1f))
+                top.addView(mono("${fmt(u)} / ${fmt(t)}", 12f, SUB))
+                inner.addView(top)
+                inner.addView(segBar(listOf(u.toFloat() / t.coerceAtLeast(1) to ACCENT), 4), lpBar(4, 6))
+                line.addView(inner, LinearLayout.LayoutParams(0, WRAP, 1f))
+                c.addView(line)
             }
         }
+    }
+
+    private fun distributionCard(): View = card { c ->
+        val total = totalBytes().coerceAtLeast(1)
+        val dist = distribution() ?: return@card
+        val head = LinearLayout(this)
+        head.addView(label("Distribuição do espaço"), LinearLayout.LayoutParams(0, WRAP, 1f))
+        head.addView(label("% do total"))
+        c.addView(head)
+        c.addView(segBar(dist.map { it.size.toFloat() / total to it.color }, 10), lpBar(10, 10))
+        if (AppState.apps == null) c.addView(tv(
+            if (AppScanner.hasUsageAccess(this)) "Calculando tamanho dos apps…" else "Conceda o acesso aos dados de uso para incluir apps e sistema.",
+            11.5f, DIM), lpTop(8))
+        val scan = AppState.scan
+        for ((i, e) in dist.withIndex()) {
+            if (i > 0) c.addView(hairline())
+            c.addView(tableRow(e.icon, e.color, e.label, e.size, e.size * 100.0 / total, e.onClick))
+        }
+        if (scan != null) {
+            var hidden = 0L
+            for (f in scan.live()) if (f.insideHidden()) hidden += f.size
+            c.addView(hairline())
+            c.addView(tableRow(R.drawable.ic_hidden, 0xFFB07CF0.toInt(), "Itens ocultos", hidden, hidden * 100.0 / total) { showTab(4) })
+        }
+    }
+
+    private fun tableRow(icon: Int, color: Int, label: String, size: Long, pct: Double, onClick: (() -> Unit)?): View {
+        val r = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(9), 0, dp(9))
+            if (onClick != null) { setOnClickListener { onClick() }; background = ripple() }
+        }
+        r.addView(iconBox(icon, color, 30, 17), LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(12) })
+        r.addView(tv(label, 13.5f, TXT).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        r.addView(mono("%.1f%%".format(PT_BR, pct), 11.5f, SUB).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(dp(54), WRAP))
+        r.addView(mono(fmt(size), 13f, TXT, true).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(dp(80), WRAP))
+        r.addView(icon(R.drawable.ic_chevron, if (onClick != null) DIM else 0, 18), LinearLayout.LayoutParams(dp(18), dp(18)).apply { leftMargin = dp(4) })
+        return r
+    }
+
+    private fun cleanupCard(scan: ScanResult): View? {
+        val groups = scan.junkGroups().filter { it.total > 0 }.sortedByDescending { it.total }
+        val total = groups.sumOf { it.total }
+        if (total <= 0) return null
+        return card { c ->
+            c.addView(label("Potencial de limpeza"))
+            val top = LinearLayout(this).apply { gravity = Gravity.BOTTOM }
+            top.addView(mono(fmt(total), 24f, OK, true))
+            top.addView(mono("  em ${groups.sumOf { it.items.size }} itens", 11.5f, SUB))
+            c.addView(top, lpTop(4))
+            for (g in groups.take(5)) {
+                c.addView(tableRow(g.icon, g.color, g.title, g.total, g.total * 100.0 / totalBytes().coerceAtLeast(1)) { showTab(4) })
+            }
+            c.addView(button("Revisar itens", R.drawable.ic_broom, Btn.PRIMARY) { showTab(4) }, lpFull(10))
+        }
+    }
+
+    private fun capacityCard(): View = card { c ->
+        val free = freeBytes()
+        c.addView(label("O espaço livre equivale a"))
+        val row = LinearLayout(this).apply { setPadding(0, dp(10), 0, 0) }
+        fun tile(ic: Int, value: String, sub: String) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(SURFACE2, 10, BORDER)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            addView(icon(ic, ACCENT, 18))
+            addView(mono(value, 15f, TXT, true), lpTop(6))
+            addView(tv(sub, 10f, SUB).apply { letterSpacing = 0.06f })
+        }
+        val min4k = free / (360L * 1024 * 1024)
+        val minFhd = free / (130L * 1024 * 1024)
+        val photos = (free / (4L * 1024 * 1024)).toInt()
+        row.addView(tile(R.drawable.ic_videocam, "$min4k min", "VÍDEO 4K 30FPS"), LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(8) })
+        row.addView(tile(R.drawable.ic_videocam, "$minFhd min", "FULL HD 30FPS"), LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(8) })
+        row.addView(tile(R.drawable.ic_camera, fmtN(photos), "FOTOS"), LinearLayout.LayoutParams(0, WRAP, 1f))
+        c.addView(row)
+        c.addView(tv("Estimativa com taxas médias da câmera: ≈360 MB/min em 4K, ≈130 MB/min em Full HD, ≈4 MB por foto. A opção \"Vídeos de alta eficiência\" (HEVC) da câmera reduz os vídeos quase pela metade.", 11.5f, DIM), lpTop(10))
+    }
+
+    private fun tipsCard(): View = card { c ->
+        c.addView(label("Outros locais a verificar"))
+        val tips = listOf(
+            Triple(R.drawable.ic_gallery, "Lixeira da Galeria", "Galeria → Menu → Lixeira → Esvaziar. Itens apagados ficam 30 dias ocupando espaço.") to { openGallery() },
+            Triple(R.drawable.ic_chat, "WhatsApp", "Configurações → Armazenamento e dados → Gerenciar armazenamento.") to { openApp("com.whatsapp") },
+            Triple(R.drawable.ic_image, "Google Fotos", "Perfil → Liberar espaço: remove do aparelho o que já tem backup.") to { openApp("com.google.android.apps.photos") },
+            Triple(R.drawable.ic_audio, "Downloads offline", "Spotify, YouTube, Netflix e similares guardam downloads grandes dentro do app.") to null,
+            Triple(R.drawable.ic_apps, "Cache de apps", "Aba Apps → toque no app → Limpar cache. Não apaga login nem conversas.") to { showTab(3) },
+        )
+        for ((t, action) in tips) {
+            val r = LinearLayout(this).apply {
+                setPadding(0, dp(10), 0, dp(10))
+                if (action != null) { setOnClickListener { action() }; background = ripple() }
+            }
+            r.addView(iconBox(t.first, SUB, 30, 17), LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(12) })
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(tv(t.second, 13.5f, TXT, true))
+            col.addView(tv(t.third, 12f, SUB))
+            r.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
+            if (action != null) r.addView(icon(R.drawable.ic_chevron, DIM, 18), LinearLayout.LayoutParams(dp(18), dp(18)).apply { gravity = Gravity.CENTER_VERTICAL })
+            c.addView(r)
+        }
+        c.addView(button("Configurações de armazenamento", R.drawable.ic_settings, Btn.SECONDARY) {
+            safeStart(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
+        }, lpFull(8))
+    }
+
+    private fun noticeCard(ic: Int, color: Int, title: String, body: String, action: String, onClick: () -> Unit): View = card { c ->
+        c.background = rounded(withAlpha(color, 0x14), 12, withAlpha(color, 0x66))
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        top.addView(tv("$emoji  $label", 14f, TXT), LinearLayout.LayoutParams(0, WRAP, 1f))
-        top.addView(tv(fmt(size), 14f, TXT, true))
-        v.addView(top)
-        v.addView(bar(fraction, color), LinearLayout.LayoutParams(MATCH, dp(6)).apply { topMargin = dp(4) })
-        return v
+        top.addView(icon(ic, color, 20), LinearLayout.LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(10) })
+        top.addView(tv(title, 14.5f, TXT, true))
+        c.addView(top)
+        c.addView(tv(body, 12.5f, SUB), lpTop(6))
+        c.addView(button(action, 0, Btn.PRIMARY, onClick), lpFull(12))
     }
 
     // ================= Aba: Arquivos =================
 
     private fun needScan(): Boolean {
         if (AppState.scan != null && !AppState.scanning) return true
-        val col = vcol(dp(24)).apply { gravity = Gravity.CENTER }
-        if (AppState.scanning) {
-            col.addView(tv("Escaneando… aguarde 🔍", 16f, TXT, true).apply { gravity = Gravity.CENTER })
-            statusView = tv(AppState.scanStatus, 13f, SUB).apply { gravity = Gravity.CENTER }
-            col.addView(statusView)
-        } else {
-            col.addView(tv("Primeiro escaneie o celular", 16f, TXT, true).apply { gravity = Gravity.CENTER })
-            col.addView(button("🔍 Escanear agora", true) { startScan() }, lpTop(12))
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(32), dp(32), dp(32), dp(32))
         }
-        content.addView(col)
+        col.addView(iconBox(R.drawable.ic_search, ACCENT, 56, 30), LinearLayout.LayoutParams(dp(56), dp(56)))
+        if (AppState.scanning) {
+            col.addView(tv("Análise em andamento", 15f, TXT, true).apply { gravity = Gravity.CENTER }, lpTop(14))
+            statusView = mono(AppState.scanStatus, 11.5f, SUB).apply { gravity = Gravity.CENTER }
+            col.addView(statusView, lpTop(6))
+        } else {
+            col.addView(tv("Nenhuma análise ainda", 15f, TXT, true).apply { gravity = Gravity.CENTER }, lpTop(14))
+            col.addView(tv("Faça a análise do armazenamento para ver esta lista.", 12.5f, SUB).apply { gravity = Gravity.CENTER }, lpTop(4))
+            col.addView(button("Iniciar análise", R.drawable.ic_search, Btn.PRIMARY) { startScan() }, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(16) })
+        }
+        content.addView(col, FrameLayout.LayoutParams(MATCH, MATCH))
         return false
+    }
+
+    private fun chipRow(vararg chips: View): View {
+        val row = LinearLayout(this).apply { setPadding(dp(16), dp(10), dp(8), dp(6)) }
+        chips.forEach { row.addView(it) }
+        return HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }
     }
 
     private fun showFiles() {
@@ -491,27 +641,24 @@ class MainActivity : Activity() {
         val scan = AppState.scan!!
         val col = vcol(0)
         content.addView(col)
-        val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        val chips = LinearLayout(this).apply { setPadding(dp(12), 0, dp(12), dp(4)) }
-        chips.addView(chip("Todos", fileFilter == null) { fileFilter = null; showTab(1) })
-        for (c in Cat.values()) chips.addView(chip("${c.emoji} ${c.label}", fileFilter == c) { fileFilter = c; showTab(1) })
-        hs.addView(chips)
-        col.addView(hs)
+        val chips = ArrayList<View>()
+        chips.add(chip("Todos", R.drawable.ic_list, fileFilter == null) { fileFilter = null; showTab(1) })
+        for (c in Cat.values()) chips.add(chip(c.label, c.icon, fileFilter == c) { fileFilter = c; showTab(1) })
+        col.addView(chipRow(*chips.toTypedArray()))
 
         val all = scan.live().let { l -> fileFilter?.let { f -> l.filter { it.cat == f } } ?: l }
         val total = all.sumOf { it.size }
         val top = all.sortedByDescending { it.size }.take(500)
-        col.addView(info("${fmtN(all.size)} arquivos • ${fmt(total)}" +
-            (if (all.size > 500) " — mostrando os 500 maiores" else "") +
-            "\nToque pra ver o conteúdo • caixinha (ou segurar) pra marcar"))
+        col.addView(infoBar("${fmtN(all.size)} ARQUIVOS  ·  ${fmt(total)}" + (if (all.size > 500) "  ·  TOP 500" else ""),
+            "Toque para visualizar. Caixa ou toque longo para selecionar."))
         val max = (top.firstOrNull()?.size ?: 1L).coerceAtLeast(1)
         col.addView(list(top.map { fileRow(it, max) }), LinearLayout.LayoutParams(MATCH, 0, 1f))
     }
 
     private fun fileRow(f: FileEntry, max: Long) = Row(
         title = f.name,
-        subtitle = "${prettyPath(f.parent.path)} • ${date(f.modified)}" + (if (f.insideHidden()) " • 👻 escondido" else ""),
-        size = f.size, key = f.path, emoji = f.cat.emoji,
+        subtitle = "${prettyPath(f.parent.path)} · ${date(f.modified)}" + (if (f.insideHidden()) " · oculto" else ""),
+        size = f.size, key = f.path, icon = f.cat.icon, iconColor = f.cat.color,
         fraction = f.size.toFloat() / max, barColor = f.cat.color,
         expand = f.path,
     )
@@ -527,49 +674,64 @@ class MainActivity : Activity() {
         val col = vcol(0)
         content.addView(col)
 
+        // Trilha de navegação
+        val crumbs = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(4)) }
+        val chain = ArrayList<DirNode>()
+        var x = node
+        while (x != null) { chain.add(0, x); x = x.parent }
+        fun crumb(text: String, current: Boolean, go: () -> Unit) = mono(text, 12f, if (current) TXT else ACCENT, current).apply {
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            if (!current) { setOnClickListener { go() }; background = ripple() }
+        }
+        crumbs.addView(crumb("Volumes", chain.isEmpty()) { folderNode = null; showTab(2) })
+        for ((i, n) in chain.withIndex()) {
+            crumbs.addView(icon(R.drawable.ic_chevron, DIM, 16), LinearLayout.LayoutParams(dp(16), dp(16)))
+            crumbs.addView(crumb(if (i == 0) (if (n.name.startsWith("Cartão")) "SD" else "Interno") else n.name, i == chain.size - 1) {
+                folderNode = n; showTab(2)
+            })
+        }
+        val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(crumbs) }
+        col.addView(hs)
+        hs.post { hs.fullScroll(View.FOCUS_RIGHT) }
+
         val rows = ArrayList<Row>()
         if (node == null) {
-            col.addView(info("Escolha onde olhar. Toque numa pasta pra entrar, segure pra renomear/mover. Toque num arquivo pra ver o conteúdo."))
+            col.addView(infoBar("${scan.roots.size} VOLUME(S)", "Toque em uma pasta para entrar. Toque longo para visualizar, renomear ou mover."))
             val max = (scan.roots.maxOfOrNull { it.size } ?: 1L).coerceAtLeast(1)
             for (r in scan.roots) {
-                rows.add(Row(r.name, "${fmtN(r.count)} arquivos", r.size, emoji = "💾",
-                    fraction = r.size.toFloat() / max, onClick = { folderNode = r; showTab(2) }))
+                rows.add(Row(r.name, "${fmtN(r.count)} arquivos", r.size, icon = if (r.name.startsWith("Cartão")) R.drawable.ic_sd else R.drawable.ic_phone,
+                    iconColor = ACCENT, fraction = r.size.toFloat() / max, chevron = true, onClick = { folderNode = r; showTab(2) }))
             }
         } else {
-            val bar = LinearLayout(this).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), 0, dp(12), dp(6))
-            }
-            bar.addView(button("⬆ Voltar", false) { folderNode = node.parent; showTab(2) })
-            bar.addView(tv("  ${prettyPath(node.path)}\n  ${fmt(node.size)} • ${fmtN(node.count)} arquivos", 12f, SUB).apply {
-                maxLines = 3; ellipsize = TextUtils.TruncateAt.START
-            }, LinearLayout.LayoutParams(0, WRAP, 1f))
+            val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, dp(16), dp(6)) }
+            bar.addView(mono("${fmt(node.size)}  ·  ${fmtN(node.count)} ARQ  ·  ${node.dirs.count { !it.deleted }} PASTAS", 11.5f, SUB), LinearLayout.LayoutParams(0, WRAP, 1f))
+            bar.addView(button("Subir", R.drawable.ic_up, Btn.GHOST) { folderNode = node.parent; showTab(2) })
             col.addView(bar)
+            col.addView(hairline())
             val max = node.size.coerceAtLeast(1)
             if (node.locked) {
-                rows.add(Row("🔒 Pasta bloqueada pelo Android",
-                    "O Android não deixa nenhum app ver dentro desta pasta (dados de apps/jogos). O tamanho dela aparece na aba Apps.",
-                    header = true, onClick = { showTab(3) }))
+                rows.add(Row("Pasta protegida pelo Android",
+                    "Nenhum app pode ler o conteúdo desta pasta (dados de apps e jogos). O tamanho aparece em cada app, na aba Apps.",
+                    icon = R.drawable.ic_lock, iconColor = WARN, header = true, monoSub = false, onClick = { showTab(3) }))
             }
             for (d in node.dirs.filter { !it.deleted }) {
-                val emoji = when {
-                    d.locked -> "🔒"
-                    d.hidden -> "👻"
-                    else -> "📁"
+                val (ic, color) = when {
+                    d.locked -> R.drawable.ic_lock to DIM
+                    d.hidden -> R.drawable.ic_hidden to 0xFFB07CF0.toInt()
+                    else -> R.drawable.ic_folder to ACCENT
                 }
-                val sub = if (d.locked) "Bloqueada pelo Android — veja na aba Apps" else
-                    "${fmtN(d.count)} arquivos" + (if (d.hidden) " • escondida" else "")
-                rows.add(Row(d.name, sub, d.size, key = if (d.locked) null else d.path, emoji = emoji,
-                    fraction = d.size.toFloat() / max, onClick = { folderNode = d; showTab(2) },
+                val sub = if (d.locked) "protegida pelo Android" else "${fmtN(d.count)} arq" + (if (d.hidden) " · oculta" else "")
+                rows.add(Row(d.name, sub, d.size, key = if (d.locked) null else d.path, icon = ic, iconColor = color,
+                    fraction = d.size.toFloat() / max, barColor = color, chevron = true, onClick = { folderNode = d; showTab(2) },
                     expand = d.path, expandDir = true, longExpands = true))
             }
             for (f in node.files.filter { !it.deleted }) {
-                rows.add(Row(f.name, date(f.modified) + (if (f.hidden) " • 👻 escondido" else ""), f.size, key = f.path,
-                    emoji = f.cat.emoji, fraction = f.size.toFloat() / max, barColor = f.cat.color,
+                rows.add(Row(f.name, date(f.modified) + (if (f.hidden) " · oculto" else ""), f.size, key = f.path,
+                    icon = f.cat.icon, iconColor = f.cat.color, fraction = f.size.toFloat() / max, barColor = f.cat.color,
                     expand = f.path))
             }
             rows.sortByDescending { it.size }
-            if (rows.isEmpty()) rows.add(Row("Pasta vazia", emoji = "📭"))
+            if (rows.isEmpty()) rows.add(Row("Pasta vazia", icon = R.drawable.ic_folder_open, monoSub = false))
         }
         col.addView(list(rows), LinearLayout.LayoutParams(MATCH, 0, 1f))
     }
@@ -578,47 +740,44 @@ class MainActivity : Activity() {
 
     private fun showApps() {
         if (!AppScanner.hasUsageAccess(this)) {
-            val col = vcol(dp(24))
-            col.addView(tv("Ver o tamanho de cada app", 16f, TXT, true))
-            col.addView(tv("Pra mostrar quanto cada app ocupa (incluindo dados e cache que ficam escondidos em Android/data), permita o \"Acesso aos dados de uso\".\n\nSe aparecer \"configuração restrita\": Configurações → Aplicativos → LimpaA54 → ⋮ → \"Permitir configurações restritas\".", 13f, SUB), lpTop(6))
-            col.addView(button("Conceder acesso de uso", true) { requestUsage() }, lpTop(12))
+            val col = vcol(dp(16))
+            col.addView(noticeCard(R.drawable.ic_apps, WARN, "Acesso aos dados de uso",
+                "Para medir cada app (incluindo dados e cache guardados em Android/data), permita o \"Acesso aos dados de uso\".\n\nSe aparecer \"configuração restrita\": Configurações → Aplicativos → LimpaA54 → menu ⋮ → Permitir configurações restritas.",
+                "Conceder acesso") { requestUsage() })
             content.addView(ScrollView(this).apply { addView(col) })
             return
         }
         val apps = AppState.apps
         if (apps == null) {
-            val col = vcol(dp(24)).apply { gravity = Gravity.CENTER }
-            col.addView(tv("Calculando o tamanho dos apps… ⏳", 16f, TXT, true).apply { gravity = Gravity.CENTER })
-            content.addView(col)
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+            col.addView(ProgressBar(this).apply { indeterminateTintList = ColorStateList.valueOf(ACCENT) })
+            col.addView(tv("Medindo apps…", 13f, SUB).apply { gravity = Gravity.CENTER }, lpTop(12))
+            content.addView(col, FrameLayout.LayoutParams(MATCH, MATCH))
             loadApps()
             return
         }
         val col = vcol(0)
         content.addView(col)
-        val ctr = LinearLayout(this).apply { setPadding(dp(12), 0, dp(12), dp(4)) }
-        ctr.addView(chip(if (showSystemApps) "✅ Apps do sistema" else "⬜ Apps do sistema", showSystemApps) {
-            showSystemApps = !showSystemApps; showTab(3)
-        })
-        ctr.addView(chip(if (appSortByUse) "Ordem: menos usados" else "Ordem: maiores", true) {
-            appSortByUse = !appSortByUse; showTab(3)
-        })
-        col.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(ctr) })
-
+        col.addView(chipRow(
+            chip("Maiores", R.drawable.ic_sort, !appSortByUse) { appSortByUse = false; showTab(3) },
+            chip("Menos usados", R.drawable.ic_history, appSortByUse) { appSortByUse = true; showTab(3) },
+            chip("Incluir sistema", R.drawable.ic_settings, showSystemApps) { showSystemApps = !showSystemApps; showTab(3) },
+        ))
         val shown = apps.filter { showSystemApps || !it.system }.let { l ->
             if (appSortByUse) l.sortedWith(compareBy<AppInfo> { it.lastUsed }.thenByDescending { it.total }) else l
         }
-        val cacheTotal = shown.sumOf { it.cacheBytes }
-        col.addView(info("${shown.size} apps • ${fmt(shown.sumOf { it.total })} (cache: ${fmt(cacheTotal)})\nToque num app pra limpar cache/dados ou desinstalar."))
+        col.addView(infoBar("${shown.size} APPS  ·  ${fmt(shown.sumOf { it.total })}  ·  CACHE ${fmt(shown.sumOf { it.cacheBytes })}",
+            "Toque em um app para limpar cache/dados ou desinstalar."))
         val max = (shown.maxOfOrNull { it.total } ?: 1L).coerceAtLeast(1)
         val now = System.currentTimeMillis()
         val rows = shown.map { a ->
-            val used = if (a.lastUsed <= 0) "sem uso registrado" else {
+            val used = if (a.lastUsed <= 0) "sem registro de uso" else {
                 val days = (now - a.lastUsed) / 86_400_000L
-                if (days <= 0) "usado hoje" else "usado há $days dias"
+                if (days <= 0) "usado hoje" else "usado há $days d"
             }
-            Row(a.label + (if (a.system) " (sistema)" else ""),
-                "App ${fmt(a.appBytes)} • Dados ${fmt(a.dataBytes - a.cacheBytes)} • Cache ${fmt(a.cacheBytes)}\n$used",
-                a.total, icon = { appIcon(a.pkg) }, fraction = a.total.toFloat() / max, barColor = 0xFF5C6BC0.toInt(),
+            Row(a.label + (if (a.system) "  [sistema]" else ""),
+                "app ${fmt(a.appBytes)} · dados ${fmt(a.dataBytes - a.cacheBytes)} · cache ${fmt(a.cacheBytes)}\n$used",
+                a.total, appIcon = { appIcon(a.pkg) }, fraction = a.total.toFloat() / max, barColor = APPS_COLOR,
                 onClick = { appDialog(a) })
         }
         col.addView(list(rows), LinearLayout.LayoutParams(MATCH, 0, 1f))
@@ -632,10 +791,10 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle(a.label)
             .setMessage(
-                "Total: ${fmt(a.total)}\n• App: ${fmt(a.appBytes)}\n• Dados: ${fmt(a.dataBytes - a.cacheBytes)}\n• Cache: ${fmt(a.cacheBytes)}\n\n" +
-                    "\"Limpar cache\" é seguro: não apaga login, conversas nem fotos.\n" +
-                    "\"Limpar dados\" reseta o app (como se fosse recém-instalado).\n\n" +
-                    "O Android não deixa nenhum app limpar o cache dos outros sozinho, então vou abrir a tela do app: toque em Armazenamento → Limpar cache."
+                "Total      ${fmt(a.total)}\nApp        ${fmt(a.appBytes)}\nDados      ${fmt(a.dataBytes - a.cacheBytes)}\nCache      ${fmt(a.cacheBytes)}\n\n" +
+                    "Limpar cache é seguro: não apaga login, conversas nem fotos.\n" +
+                    "Limpar dados reinicia o app como se fosse recém-instalado.\n\n" +
+                    "O Android não permite que um app limpe o cache de outro; a tela do app será aberta: Armazenamento → Limpar cache."
             )
             .setPositiveButton("Limpar cache/dados") { _, _ ->
                 reloadAppsOnResume = true
@@ -649,7 +808,7 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // ================= Aba: Lixo e escondidos =================
+    // ================= Aba: Limpeza =================
 
     private fun showJunk() {
         if (!needScan()) return
@@ -657,25 +816,28 @@ class MainActivity : Activity() {
         val col = vcol(0)
         content.addView(col)
         val groups = scan.junkGroups().filter { it.items.isNotEmpty() }
-        col.addView(info("Coisas escondidas ou esquecidas que ocupam espaço. Toque no título de um grupo pra marcar tudo dele. Toque num item pra ver o conteúdo; caixinha (ou segurar) pra marcar."))
+        col.addView(infoBar("POTENCIAL ${fmt(groups.sumOf { it.total })}  ·  ${fmtN(groups.sumOf { it.items.size })} ITENS",
+            "Toque no cabeçalho do grupo para selecionar tudo. Toque em um item para visualizar."))
         val rows = ArrayList<Row>()
-        if (groups.none { it.total > 0 }) rows.add(Row("Nenhum lixo encontrado 🎉", emoji = "✨"))
+        if (groups.none { it.total > 0 }) rows.add(Row("Nada encontrado", "Nenhum item de limpeza detectado.", icon = R.drawable.ic_check, iconColor = OK, monoSub = false))
         for (g in groups) {
-            rows.add(Row("${g.title} (${g.items.size})", g.desc + "\n👉 Toque aqui pra marcar/desmarcar o grupo todo",
-                g.total, emoji = g.emoji, header = true, onClick = { toggleGroup(g) }))
+            rows.add(Row(g.title, g.desc, g.total, icon = g.icon, iconColor = g.color, header = true, monoSub = false,
+                headerAction = { "${g.items.size} ${if (g.items.size == 1) "ITEM" else "ITENS"}  ·  " + if (g.items.all { it.path in AppState.selected }) "DESMARCAR" else "SELECIONAR TUDO" },
+                onClick = { toggleGroup(g) }))
             for (it in g.items.take(300)) {
-                rows.add(Row(it.title, it.sub, it.size, key = it.path, emoji = it.emoji,
+                rows.add(Row(it.title, it.sub, it.size, key = it.path, icon = it.icon, iconColor = g.color,
                     expand = it.path, expandDir = it.isDir))
             }
-            if (g.items.size > 300) rows.add(Row("… e mais ${g.items.size - 300} itens (entram quando você marca o grupo)", emoji = "➕"))
+            if (g.items.size > 300) rows.add(Row("+ ${g.items.size - 300} itens", "Incluídos ao selecionar o grupo.", monoSub = false))
         }
-        rows.add(Row("🔒 O que o Android esconde de TODOS os apps", "Isso nenhum app consegue apagar direto, mas dá pra limpar assim:", header = true))
-        rows.add(Row("Android/data e Android/obb", "Dados de apps e jogos. O tamanho aparece em cada app na aba Apps (Dados). Toque pra ver.", emoji = "🎮", onClick = { showTab(3) }))
-        rows.add(Row("Cache dos apps", "Aba Apps → toque no app → Limpar cache. Instagram, TikTok, Chrome e Spotify costumam ter GBs.", emoji = "🧊", onClick = { showTab(3) }))
-        rows.add(Row("Lixeira da Galeria Samsung", "Galeria → ☰ (menu) → Lixeira → Esvaziar. Fotos e vídeos apagados ficam 30 dias ocupando espaço! Toque pra abrir a Galeria.", emoji = "🖼️", onClick = { openGallery() }))
-        rows.add(Row("Lixeira do Meus Arquivos", "Meus Arquivos → ⋮ → Lixeira → Esvaziar.", emoji = "📂", onClick = { openApp("com.sec.android.app.myfiles") }))
-        rows.add(Row("Sistema Android", "O próprio Android e atualizações. Não dá pra apagar.", emoji = "⚙️"))
-        rows.add(Row("Armazenamento do Samsung", "Abre a tela de armazenamento das Configurações.", emoji = "🛠️", onClick = { safeStart(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) }))
+        rows.add(Row("Áreas protegidas pelo Android", "Nenhum app sem root apaga isso diretamente. Caminhos alternativos:",
+            icon = R.drawable.ic_lock, iconColor = DIM, header = true, monoSub = false))
+        rows.add(Row("Android/data e Android/obb", "Dados de apps e jogos. Medidos por app na aba Apps.", icon = R.drawable.ic_storage, iconColor = SUB, monoSub = false, chevron = true, onClick = { showTab(3) }))
+        rows.add(Row("Cache dos apps", "Aba Apps → toque no app → Limpar cache.", icon = R.drawable.ic_apps, iconColor = SUB, monoSub = false, chevron = true, onClick = { showTab(3) }))
+        rows.add(Row("Lixeira da Galeria", "Galeria → Menu → Lixeira → Esvaziar. Itens ficam 30 dias.", icon = R.drawable.ic_gallery, iconColor = SUB, monoSub = false, chevron = true, onClick = { openGallery() }))
+        rows.add(Row("Lixeira do Meus Arquivos", "Meus Arquivos → menu ⋮ → Lixeira → Esvaziar.", icon = R.drawable.ic_folder, iconColor = SUB, monoSub = false, chevron = true, onClick = { openApp("com.sec.android.app.myfiles") }))
+        rows.add(Row("Sistema Android", "Sistema operacional e atualizações. Não removível.", icon = R.drawable.ic_chip, iconColor = SUB, monoSub = false))
+        rows.add(Row("Configurações de armazenamento", "Abre a tela de armazenamento do sistema.", icon = R.drawable.ic_settings, iconColor = SUB, monoSub = false, chevron = true, onClick = { safeStart(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) }))
         col.addView(list(rows), LinearLayout.LayoutParams(MATCH, 0, 1f))
     }
 
@@ -689,7 +851,7 @@ class MainActivity : Activity() {
 
     private fun openApp(pkg: String) {
         val i = packageManager.getLaunchIntentForPackage(pkg)
-        if (i != null) safeStart(i) else toast("App não encontrado")
+        if (i != null) safeStart(i) else toast("App não instalado")
     }
 
     private fun openGallery() {
@@ -698,8 +860,6 @@ class MainActivity : Activity() {
         safeStart(i)
     }
 
-    // ================= Detalhes / abrir =================
-
     private fun openFile(path: String) {
         val uri = FileShareProvider.uriFor(path)
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, FileShareProvider.mimeOf(File(path).name))
@@ -707,7 +867,7 @@ class MainActivity : Activity() {
         try {
             startActivity(Intent.createChooser(i, "Abrir com"))
         } catch (e: Exception) {
-            toast("Nenhum app consegue abrir esse arquivo")
+            toast("Nenhum app consegue abrir este arquivo")
         }
     }
 
@@ -740,7 +900,7 @@ class MainActivity : Activity() {
         if (AppState.selected.isEmpty()) { selBar.visibility = View.GONE; return }
         val eff = effectiveSelection()
         val total = eff.sumOf { AppState.selected[it] ?: 0L }
-        selText.text = "${eff.size} marcado(s) • ${fmt(total)}"
+        selText.text = "${eff.size} · ${fmt(total)}"
         selBar.visibility = View.VISIBLE
     }
 
@@ -749,19 +909,19 @@ class MainActivity : Activity() {
         val paths = effectiveSelection()
         if (paths.isEmpty()) return
         val total = paths.sumOf { AppState.selected[it] ?: 0L }
-        val preview = paths.take(8).joinToString("\n") { "• " + prettyPath(it) } +
-            (if (paths.size > 8) "\n… e mais ${paths.size - 8}" else "")
+        val preview = paths.take(8).joinToString("\n") { "· " + prettyPath(it) } +
+            (if (paths.size > 8) "\n+ ${paths.size - 8} itens" else "")
         AlertDialog.Builder(this)
-            .setTitle("Apagar ${paths.size} item(ns)?")
-            .setMessage("Vai liberar ~${fmt(total)}.\n\n⚠️ É PERMANENTE: não vai pra lixeira.\n\n$preview")
-            .setPositiveButton("Apagar") { _, _ -> doDelete(scan, paths) }
+            .setTitle("Excluir ${paths.size} item(ns)?")
+            .setMessage("Libera aproximadamente ${fmt(total)}.\n\nA exclusão é permanente: os itens não vão para a lixeira.\n\n$preview")
+            .setPositiveButton("Excluir") { _, _ -> doDelete(scan, paths) }
             .setNegativeButton("Cancelar", null)
             .show()
     }
 
     private fun doDelete(scan: ScanResult, paths: List<String>) {
         val before = freeBytes()
-        val dlg = AlertDialog.Builder(this).setMessage("Apagando… 🗑️").setCancelable(false).show()
+        val dlg = AlertDialog.Builder(this).setMessage("Excluindo…").setCancelable(false).show()
         val sizes = HashMap(AppState.selected)
         thread {
             val r = try { scan.deletePaths(applicationContext, paths, sizes) } catch (e: Throwable) { DeleteResult(0, paths.size, 0, paths) }
@@ -769,9 +929,9 @@ class MainActivity : Activity() {
                 dlg.dismiss()
                 AppState.selected.clear()
                 val gained = (freeBytes() - before).coerceAtLeast(0)
-                var msg = "Apagados: ${r.ok}\nLiberado: ~${fmt(maxOf(r.freed, gained))} 🤘"
-                if (r.failed > 0) msg += "\n\nNão consegui apagar ${r.failed}:\n" + r.failedPaths.take(5).joinToString("\n") { "• " + prettyPath(it) }
-                AlertDialog.Builder(this).setTitle("Pronto!").setMessage(msg).setPositiveButton("OK", null).show()
+                var msg = "Excluídos: ${r.ok}\nLiberado: ${fmt(maxOf(r.freed, gained))}"
+                if (r.failed > 0) msg += "\n\nFalharam ${r.failed}:\n" + r.failedPaths.take(5).joinToString("\n") { "· " + prettyPath(it) }
+                AlertDialog.Builder(this).setTitle("Concluído").setMessage(msg).setPositiveButton("OK", null).show()
                 showTab(currentTab)
             }
         }
@@ -781,10 +941,12 @@ class MainActivity : Activity() {
 
     private fun list(rows: List<Row>): ListView {
         val lv = ListView(this)
-        lv.divider = ColorDrawable(0xFF20202A.toInt())
+        lv.divider = ColorDrawable(BORDER)
         lv.dividerHeight = 1
         lv.selector = ColorDrawable(0)
         lv.isFastScrollEnabled = rows.size > 60
+        lv.clipToPadding = false
+        lv.setPadding(0, 0, 0, dp(8))
         val ad = object : BaseAdapter() {
             override fun getCount() = rows.size
             override fun getItem(position: Int) = rows[position]
@@ -813,9 +975,8 @@ class MainActivity : Activity() {
         val h = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(10), dp(14), dp(10))
-            if (r.header) setBackgroundColor(CARD2)
-            minimumHeight = dp(56)
+            setPadding(dp(8), dp(10), dp(14), dp(10))
+            minimumHeight = dp(60)
         }
         var cb: CheckBox? = null
         val key = r.key
@@ -827,29 +988,31 @@ class MainActivity : Activity() {
             }
             h.addView(cb)
         } else {
-            h.addView(View(this), LinearLayout.LayoutParams(dp(6), 1))
+            h.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
         }
-        val iconFn = r.icon
-        if (iconFn != null) {
-            val iv = ImageView(this).apply { setImageDrawable(iconFn()) }
-            h.addView(iv, LinearLayout.LayoutParams(dp(38), dp(38)).apply { rightMargin = dp(10) })
-        } else if (r.emoji.isNotEmpty()) {
-            h.addView(tv(r.emoji, 22f, TXT), LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = dp(10) })
+        val appIconFn = r.appIcon
+        if (appIconFn != null) {
+            val d = appIconFn()
+            if (d != null) h.addView(ImageView(this).apply { setImageDrawable(d) }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(12) })
+            else h.addView(iconBox(R.drawable.ic_apps, APPS_COLOR, 36, 20), LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(12) })
+        } else if (r.icon != 0) {
+            h.addView(iconBox(r.icon, r.iconColor, 36, 20), LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(12) })
         }
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        texts.addView(tv(r.title, if (r.header) 15f else 14f, TXT, r.header).apply {
-            maxLines = 2; ellipsize = TextUtils.TruncateAt.MIDDLE
-        })
-        if (r.subtitle.isNotEmpty()) texts.addView(tv(r.subtitle, 12f, SUB).apply {
-            maxLines = if (r.header) 6 else 3; ellipsize = TextUtils.TruncateAt.END
-        })
-        if (r.fraction >= 0) texts.addView(bar(r.fraction, r.barColor), LinearLayout.LayoutParams(MATCH, dp(4)).apply { topMargin = dp(5) })
+        texts.addView(tv(r.title, 14f, TXT, r.header).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.MIDDLE })
+        if (r.subtitle.isNotEmpty()) {
+            val sub = if (r.monoSub) mono(r.subtitle, 10.5f, SUB) else tv(r.subtitle, 12f, SUB)
+            sub.maxLines = if (r.header) 5 else 3
+            sub.ellipsize = TextUtils.TruncateAt.END
+            texts.addView(sub, lpTop(2))
+        }
+        if (r.fraction >= 0) texts.addView(segBar(listOf(r.fraction to r.barColor), 3), lpBar(3, 7))
+        r.headerAction?.let { texts.addView(tv(it(), 10f, ACCENT, true).apply { letterSpacing = 0.08f }, lpTop(8)) }
         h.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
-        if (r.size >= 0) h.addView(tv(fmt(r.size), 14f, if (r.header) ACCENT else TXT, true).apply {
-            setPadding(dp(8), 0, 0, 0)
-        })
+        if (r.size >= 0) h.addView(mono(fmt(r.size), 13f, if (r.header) r.iconColor else TXT, true).apply { setPadding(dp(10), 0, 0, 0) })
+        if (r.chevron) h.addView(icon(R.drawable.ic_chevron, DIM, 18), LinearLayout.LayoutParams(dp(18), dp(18)).apply { leftMargin = dp(6) })
 
-        h.background = if (r.header) ColorDrawable(CARD2) else ripple()
+        h.background = if (r.header) ColorDrawable(SURFACE2) else ripple()
         h.setOnClickListener {
             val oc = r.onClick
             when {
@@ -869,16 +1032,20 @@ class MainActivity : Activity() {
         }
         if (r !== expandedRow) return h
 
-        // Linha aberta: linha + visualizador embaixo
+        // Linha aberta: linha + visualizador embaixo, com marcador lateral
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFF12121A.toInt())
+            setBackgroundColor(SURFACE)
         }
+        h.background = ColorDrawable(withAlpha(ACCENT, 0x14))
         wrap.addView(h)
         wrap.addView(buildPanel(r))
-        expandedView = wrap
+        val outer = LinearLayout(this)
+        outer.addView(View(this).apply { setBackgroundColor(ACCENT) }, LinearLayout.LayoutParams(dp(3), MATCH))
+        outer.addView(wrap, LinearLayout.LayoutParams(0, WRAP, 1f))
+        expandedView = outer
         expandedCb = cb
-        return wrap
+        return outer
     }
 
     // ================= Visualizador (linha expandida) =================
@@ -899,7 +1066,7 @@ class MainActivity : Activity() {
         if (expandedRow != null) ensureExpandedVisible()
     }
 
-    /** Rola a lista pra mostrar o visualizador aberto inteiro (ou pelo menos o topo dele). */
+    /** Rola a lista para mostrar o visualizador aberto inteiro (ou pelo menos o topo dele). */
     private fun ensureExpandedVisible() {
         val lv = currentList ?: return
         val idx = currentRows.indexOfFirst { it === expandedRow }
@@ -914,7 +1081,16 @@ class MainActivity : Activity() {
 
     private fun refreshSelBtn(r: Row) {
         val key = r.key ?: return
-        expandedSelBtn?.text = if (key in AppState.selected) "☑️ Desmarcar" else "⬜ Marcar p/ apagar"
+        val b = expandedSelBtn ?: return
+        val sel = key in AppState.selected
+        b.text = if (sel) "Desmarcar" else "Selecionar"
+        setBtnIcon(b, if (sel) R.drawable.ic_close else R.drawable.ic_check, TXT)
+    }
+
+    private fun metaRow(k: String, v: String) = LinearLayout(this).apply {
+        setPadding(0, dp(2), 0, dp(2))
+        addView(tv(k.uppercase(), 9.5f, DIM, true).apply { letterSpacing = 0.1f }, LinearLayout.LayoutParams(dp(86), WRAP))
+        addView(mono(v, 11f, TXT).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.MIDDLE }, LinearLayout.LayoutParams(0, WRAP, 1f))
     }
 
     private fun buildPanel(r: Row): View {
@@ -922,29 +1098,36 @@ class MainActivity : Activity() {
         val f = File(path)
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(4), dp(12), dp(12))
+            setPadding(dp(14), dp(2), dp(14), dp(14))
         }
-        val body = FrameLayout(this).apply { background = rounded(0xFF08080C.toInt(), 10); setPadding(dp(10), dp(10), dp(10), dp(10)) }
-        body.addView(tv("Carregando… ⏳", 13f, SUB))
+        val body = FrameLayout(this).apply {
+            background = rounded(SURFACE3, 10, BORDER)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        body.addView(mono("Carregando…", 11.5f, SUB))
         panel.addView(body, LinearLayout.LayoutParams(MATCH, WRAP))
-        panel.addView(tv("${prettyPath(path)}\n${fmt(r.size.coerceAtLeast(0))} • modificado em ${date(f.lastModified())}", 11f, SUB).apply {
-            setPadding(dp(2), dp(8), dp(2), dp(4))
-        })
 
-        val acts = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        acts.addView(button("✏️ Renomear", false) { renameDialog(path) })
-        acts.addView(button("📦 Mover/copiar", false) {
-            pickDestination("Mover/copiar \"${f.name}\"") { dest, move -> runTransfer(listOf(path), dest, move) }
+        val meta = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(2), dp(10), 0, dp(6)) }
+        meta.addView(metaRow("Caminho", prettyPath(path)))
+        meta.addView(metaRow("Tamanho", if (r.size >= 0) "${fmt(r.size)}  (${String.format(PT_BR, "%,d", r.size)} bytes)" else "—"))
+        meta.addView(metaRow("Modificado", SimpleDateFormat("dd/MM/yyyy HH:mm", PT_BR).format(Date(f.lastModified()))))
+        meta.addView(metaRow("Tipo", if (r.expandDir) "pasta" else FileShareProvider.mimeOf(f.name)))
+        panel.addView(meta)
+
+        val acts = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, 0) }
+        acts.addView(button("Renomear", R.drawable.ic_edit, Btn.SECONDARY) { renameDialog(path) })
+        acts.addView(button("Mover/copiar", R.drawable.ic_move, Btn.SECONDARY) {
+            pickDestination("Mover ou copiar \"${f.name}\"") { dest, move -> runTransfer(listOf(path), dest, move) }
         })
-        if (!r.expandDir) acts.addView(button("↗ Abrir em outro app", false) { openFile(path) })
-        if (r.expandDir && currentTab != 2) acts.addView(button("📁 Abrir pasta", false) {
+        if (!r.expandDir) acts.addView(button("Abrir externo", R.drawable.ic_open, Btn.SECONDARY) { openFile(path) })
+        if (r.expandDir && currentTab != 2) acts.addView(button("Abrir pasta", R.drawable.ic_folder, Btn.SECONDARY) {
             AppState.scan?.dirIndex?.get(path)?.let { folderNode = it; showTab(2) }
         })
-        if (!r.expandDir && currentTab != 2) acts.addView(button("📁 Ver na pasta", false) {
+        if (!r.expandDir && currentTab != 2) acts.addView(button("Ver na pasta", R.drawable.ic_folder, Btn.SECONDARY) {
             AppState.scan?.fileIndex?.get(path)?.parent?.let { folderNode = it; showTab(2) }
         })
         r.key?.let { key ->
-            val b = button("", false) { toggle(key, r.size) }
+            val b = button("Selecionar", R.drawable.ic_check, Btn.SECONDARY) { toggle(key, r.size) }
             expandedSelBtn = b
             refreshSelBtn(r)
             acts.addView(b)
@@ -955,7 +1138,13 @@ class MainActivity : Activity() {
         return panel
     }
 
-    private fun msgView(s: String) = tv(s, 13f, SUB)
+    private fun msgView(s: String) = tv(s, 12.5f, SUB)
+
+    private fun section(title: String, v: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(label(title))
+        addView(v, lpTop(8))
+    }
 
     /** Monta o conteúdo do visualizador. Trabalho pesado em segundo plano; a view é montada na tela. */
     private fun fillPreview(body: FrameLayout, f: File, isDir: Boolean) {
@@ -963,66 +1152,80 @@ class MainActivity : Activity() {
         fun show(make: () -> View) {
             if (expandedRow !== owner) return
             body.removeAllViews()
-            body.addView(try { make() } catch (e: Throwable) { msgView("Não consegui mostrar: ${e.message}") })
+            body.addView(try { make() } catch (e: Throwable) { msgView("Não foi possível exibir: ${e.message}") })
             ensureExpandedVisible()
         }
         if (isDir) { show { dirPreview(f) }; return }
         val cat = Cat.of(f.name)
         val ext = extOf(f.name)
         when {
-            cat == Cat.AUDIO -> { show { audioPreview(body, f) }; return }
+            cat == Cat.AUDIO -> show { audioPreview(f) }
             cat == Cat.VIDEO -> thread {
                 val thumb = try { ThumbnailUtils.createVideoThumbnail(f, Size(960, 540), null) } catch (e: Throwable) { null }
                 ui.post { show { videoPreview(body, f, thumb) } }
             }
             cat == Cat.IMAGE -> thread {
                 val d = try { decodeImage(f) } catch (e: Throwable) { null }
-                ui.post { show { if (d == null) msgView("Não consegui abrir essa imagem") else imageView(d) } }
+                ui.post {
+                    show {
+                        if (d == null) msgView("Não foi possível decodificar esta imagem.") else LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            addView(imageView(d))
+                            if (d.intrinsicWidth > 0) addView(mono("${d.intrinsicWidth} × ${d.intrinsicHeight} px (prévia)", 10.5f, DIM), lpTop(6))
+                        }
+                    }
+                }
             }
             ext == "pdf" -> thread {
                 val res = try { renderPdf(f) } catch (e: Throwable) { null }
                 ui.post {
                     show {
-                        if (res == null) msgView("Não consegui abrir esse PDF") else LinearLayout(this).apply {
-                            orientation = LinearLayout.VERTICAL
-                            addView(tv("Página 1 de ${res.second}", 12f, SUB))
-                            addView(imageView(android.graphics.drawable.BitmapDrawable(resources, res.first)), lpTop(6))
-                        }
+                        if (res == null) msgView("Não foi possível abrir este PDF.")
+                        else section("Página 1 de ${res.second}", imageView(BitmapDrawable(resources, res.first)))
                     }
                 }
             }
             cat == Cat.APK -> thread {
-                val txt = apkInfo(f)
-                ui.post { show { apkView(f, txt) } }
+                val info = apkInfo(f)
+                ui.post { show { apkView(info) } }
             }
             ext in setOf("zip", "obb", "jar", "cbz", "epub") -> thread {
-                val txt = try {
+                val res = try {
                     ZipFile(f).use { z ->
-                        val names = z.entries().asSequence().take(25).map { (if (it.isDirectory) "📁 " else "• ") + it.name }.toList()
-                        "📦 ${fmtN(z.size())} itens dentro:\n" + names.joinToString("\n") + (if (z.size() > 25) "\n…" else "")
+                        val names = z.entries().asSequence().take(25)
+                            .map { e -> (if (e.isDirectory) "d  " else "-  ") + e.name + if (!e.isDirectory && e.size >= 0) "  ${fmt(e.size)}" else "" }
+                            .toList()
+                        z.size() to (names.joinToString("\n") + if (z.size() > 25) "\n…" else "")
                     }
-                } catch (e: Throwable) { "Não consegui ler o conteúdo desse arquivo compactado." }
-                ui.post { show { monoView(txt) } }
-            }
-            else -> thread {
-                val txt = try {
-                    if (FileOps.isTextLike(f)) {
-                        val t = FileOps.tailLines(f, 25)
-                        if (t.isEmpty()) "(arquivo vazio)" else t
-                    } else null
                 } catch (e: Throwable) { null }
                 ui.post {
                     show {
-                        if (txt == null) msgView("Sem pré-visualização pra esse tipo de arquivo (.${ext.ifEmpty { "?" }}).\nUse \"Abrir em outro app\" se quiser ver.")
-                        else LinearLayout(this).apply {
-                            orientation = LinearLayout.VERTICAL
-                            addView(tv("📝 Últimas 25 linhas:", 12f, SUB))
-                            addView(monoView(txt), lpTop(6))
+                        if (res == null) msgView("Não foi possível ler o conteúdo deste arquivo compactado.")
+                        else section("${fmtN(res.first)} entradas", monoView(res.second))
+                    }
+                }
+            }
+            else -> thread {
+                val txt = try {
+                    if (FileOps.isTextLike(f)) FileOps.tailLines(f, 25) else null
+                } catch (e: Throwable) { null }
+                ui.post {
+                    show {
+                        when {
+                            txt == null -> msgView("Sem pré-visualização para este tipo de arquivo (.${ext.ifEmpty { "?" }}). Use \"Abrir externo\".")
+                            txt.isEmpty() -> msgView("Arquivo vazio.")
+                            else -> section("Últimas 25 linhas", monoView(numbered(txt)))
                         }
                     }
                 }
             }
         }
+    }
+
+    private fun numbered(txt: String): String {
+        val lines = txt.split("\n")
+        val w = lines.size.toString().length
+        return lines.mapIndexed { i, l -> "${(i + 1).toString().padStart(w)} │ $l" }.joinToString("\n")
     }
 
     private fun imageView(d: Drawable) = ImageView(this).apply {
@@ -1035,9 +1238,10 @@ class MainActivity : Activity() {
 
     private fun monoView(txt: String) = TextView(this).apply {
         text = txt
-        typeface = Typeface.MONOSPACE
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-        setTextColor(0xFFCDE7CD.toInt())
+        typeface = MONO
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+        setTextColor(0xFFC9D4E3.toInt())
+        setLineSpacing(0f, 1.1f)
     }
 
     private fun decodeImage(f: File): Drawable =
@@ -1065,53 +1269,76 @@ class MainActivity : Activity() {
         }
     }
 
-    private class ApkTxt(val label: String, val text: String, val icon: Drawable?)
+    private class ApkData(val label: String, val pkg: String, val version: String, val installed: String?, val icon: Drawable?)
 
     @Suppress("DEPRECATION")
-    private fun apkInfo(f: File): ApkTxt {
+    private fun apkInfo(f: File): ApkData? {
         val pm = packageManager
-        val pi = try { pm.getPackageArchiveInfo(f.path, 0) } catch (e: Throwable) { null }
-        val ai = pi?.applicationInfo ?: return ApkTxt(f.name, "Instalador (não consegui ler os detalhes; pode ser .apks/.xapk).", null)
+        val pi = try { pm.getPackageArchiveInfo(f.path, 0) } catch (e: Throwable) { null } ?: return null
+        val ai = pi.applicationInfo ?: return null
         ai.sourceDir = f.path
         ai.publicSourceDir = f.path
         val label = try { ai.loadLabel(pm).toString() } catch (e: Throwable) { pi.packageName }
         val icon = try { ai.loadIcon(pm) } catch (e: Throwable) { null }
         val inst = try { pm.getPackageInfo(pi.packageName, 0).versionName } catch (e: Throwable) { null }
-        val t = "Versão do instalador: ${pi.versionName}\n" +
-            if (inst != null) "✅ Já está instalado (versão $inst): esse instalador pode ser apagado." else "Não está instalado no celular."
-        return ApkTxt(label, t, icon)
+        return ApkData(label, pi.packageName, pi.versionName ?: "?", inst, icon)
     }
 
-    private fun apkView(f: File, a: ApkTxt) = LinearLayout(this).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        a.icon?.let { addView(ImageView(this@MainActivity).apply { setImageDrawable(it) }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { rightMargin = dp(12) }) }
-        val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(tv(a.label, 15f, TXT, true))
-        col.addView(tv(a.text, 12f, SUB))
-        addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
+    private fun apkView(a: ApkData?): View {
+        if (a == null) return msgView("Instalador sem detalhes legíveis (pode ser .apks/.xapk).")
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val top = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL }
+            a.icon?.let { top.addView(ImageView(this@MainActivity).apply { setImageDrawable(it) }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(12) }) }
+            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(tv(a.label, 14.5f, TXT, true))
+            col.addView(mono(a.pkg, 10.5f, SUB))
+            top.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
+            addView(top)
+            addView(metaRow("Versão", a.version), lpTop(10))
+            val status = if (a.installed != null) "instalado (v${a.installed}) — instalador dispensável" else "não instalado"
+            addView(LinearLayout(this@MainActivity).apply {
+                setPadding(0, dp(2), 0, 0)
+                addView(tv("STATUS", 9.5f, DIM, true).apply { letterSpacing = 0.1f }, LinearLayout.LayoutParams(dp(86), WRAP))
+                addView(mono(status, 11f, if (a.installed != null) OK else WARN), LinearLayout.LayoutParams(0, WRAP, 1f))
+            })
+        }
     }
+
+    private class DirItem(val icon: Int, val color: Int, val name: String, val size: Long)
 
     private fun dirPreview(f: File): View {
         val node = AppState.scan?.dirIndex?.get(f.path)?.takeIf { !it.deleted }
-        if (node?.locked == true) return msgView("🔒 Pasta bloqueada pelo Android. O tamanho dela aparece na aba Apps.")
-        val lines = ArrayList<String>()
-        val total: String
+        if (node?.locked == true) return msgView("Pasta protegida pelo Android. O tamanho aparece em cada app, na aba Apps.")
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val items: List<DirItem>
         if (node != null) {
-            total = "📁 ${fmtN(node.count)} arquivos • ${fmt(node.size)}"
-            val items = node.dirs.filter { !it.deleted }.map { Triple("📁", it.name, it.size) } +
-                node.files.filter { !it.deleted }.map { Triple(it.cat.emoji, it.name, it.size) }
-            items.sortedByDescending { it.third }.take(12).forEach { lines.add("${it.first} ${it.second} — ${fmt(it.third)}") }
-            if (items.size > 12) lines.add("… e mais ${items.size - 12} itens")
+            col.addView(label("Conteúdo · ${fmtN(node.count)} arq · ${fmt(node.size)}"))
+            items = node.dirs.filter { !it.deleted }.map { DirItem(R.drawable.ic_folder, ACCENT, it.name, it.size) } +
+                node.files.filter { !it.deleted }.map { DirItem(it.cat.icon, it.cat.color, it.name, it.size) }
         } else {
             val kids = f.listFiles()?.toList() ?: emptyList()
-            total = "📁 ${kids.size} itens"
-            kids.sortedBy { it.name.lowercase() }.take(12).forEach { lines.add((if (it.isDirectory) "📁 " else "• ") + it.name) }
+            col.addView(label("Conteúdo · ${kids.size} itens"))
+            items = kids.map {
+                if (it.isDirectory) DirItem(R.drawable.ic_folder, ACCENT, it.name, -1)
+                else Cat.of(it.name).let { c -> DirItem(c.icon, c.color, it.name, it.length()) }
+            }
         }
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(tv(total, 13f, TXT, true))
-            addView(tv(if (lines.isEmpty()) "(vazia)" else "O que tem dentro (maiores primeiro):\n" + lines.joinToString("\n"), 12f, SUB), lpTop(4))
+        if (items.isEmpty()) col.addView(msgView("Pasta vazia."), lpTop(6))
+        val sorted = items.sortedByDescending { it.size }
+        val max = (sorted.firstOrNull()?.size ?: 1L).coerceAtLeast(1)
+        for (it in sorted.take(12)) {
+            val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, 0) }
+            r.addView(icon(it.icon, it.color, 16), LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(8) })
+            val mid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            mid.addView(mono(it.name, 11f, TXT).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
+            if (it.size >= 0) mid.addView(segBar(listOf(it.size.toFloat() / max to it.color), 2), lpBar(2, 3))
+            r.addView(mid, LinearLayout.LayoutParams(0, WRAP, 1f))
+            if (it.size >= 0) r.addView(mono(fmt(it.size), 11f, SUB).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(dp(78), WRAP))
+            col.addView(r)
         }
+        if (sorted.size > 12) col.addView(mono("+ ${sorted.size - 12} itens", 10.5f, DIM), lpTop(6))
+        return col
     }
 
     // ----- Áudio e vídeo -----
@@ -1132,37 +1359,48 @@ class MainActivity : Activity() {
     }
 
     private fun mediaControls(isPlaying: () -> Boolean, toggle: () -> Unit, pos: () -> Int, dur: () -> Int, seek: (Int) -> Unit): View {
-        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, 0) }
-        val play = tv("⏸", 26f, TXT).apply { setPadding(dp(4), 0, dp(10), 0) }
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, 0) }
+        val play = FrameLayout(this).apply { background = rounded(ACCENT, 18) }
+        val playIcon = icon(R.drawable.ic_pause, 0xFFFFFFFF.toInt(), 20)
+        play.addView(playIcon, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
         val sb = SeekBar(this).apply {
             progressTintList = ColorStateList.valueOf(ACCENT)
             thumbTintList = ColorStateList.valueOf(ACCENT)
+            progressBackgroundTintList = ColorStateList.valueOf(TRACK)
         }
-        val time = tv("0:00 / 0:00", 12f, SUB)
-        play.setOnClickListener { toggle(); play.text = if (isPlaying()) "⏸" else "▶️" }
+        val time = mono("0:00 / 0:00", 11f, SUB)
+        fun syncIcon() = playIcon.setImageDrawable(getDrawable(if (isPlaying()) R.drawable.ic_pause else R.drawable.ic_play)!!.mutate().apply { setTint(0xFFFFFFFF.toInt()) })
+        play.setOnClickListener { toggle(); syncIcon() }
         sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { if (fromUser) seek(p) }
             override fun onStartTrackingTouch(s: SeekBar?) {}
             override fun onStopTrackingTouch(s: SeekBar?) {}
         })
-        row.addView(play)
+        row.addView(play, LinearLayout.LayoutParams(dp(36), dp(36)))
         row.addView(sb, LinearLayout.LayoutParams(0, WRAP, 1f))
         row.addView(time)
+        var wasPlaying: Boolean? = null
         mediaTick = {
             val d = dur()
             if (d > 0) { sb.max = d; sb.progress = pos() }
             time.text = "${mmss(pos())} / ${mmss(d)}"
-            play.text = if (isPlaying()) "⏸" else "▶️"
+            val p = isPlaying()
+            if (p != wasPlaying) { wasPlaying = p; syncIcon() }
         }
         ui.removeCallbacks(ticker)
         ui.post(ticker)
         return row
     }
 
-    private fun audioPreview(body: FrameLayout, f: File): View {
+    private fun audioPreview(f: File): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(tv("🎵 ${f.name}", 14f, TXT, true))
-        col.addView(button("▶️ Tocar aqui", true) {
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(iconBox(R.drawable.ic_audio, Cat.AUDIO.color, 40, 22), LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(12) })
+        head.addView(tv(f.name, 13.5f, TXT, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.MIDDLE }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        col.addView(head)
+        val start = button("Reproduzir", R.drawable.ic_play, Btn.PRIMARY) {}
+        col.addView(start, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(10) })
+        start.setOnClickListener {
             stopMedia()
             val mp = MediaPlayer()
             try {
@@ -1170,11 +1408,10 @@ class MainActivity : Activity() {
                 mp.prepare()
                 mp.start()
             } catch (e: Throwable) {
-                mp.release(); toast("Não consegui tocar esse áudio"); return@button
+                mp.release(); toast("Não foi possível reproduzir este áudio"); return@setOnClickListener
             }
             mediaPlayer = mp
-            col.removeAllViews()
-            col.addView(tv("🎵 ${f.name}", 14f, TXT, true))
+            col.removeView(start)
             col.addView(mediaControls(
                 isPlaying = { try { mp.isPlaying } catch (e: Throwable) { false } },
                 toggle = { try { if (mp.isPlaying) mp.pause() else mp.start() } catch (_: Throwable) {} },
@@ -1182,27 +1419,32 @@ class MainActivity : Activity() {
                 dur = { try { mp.duration } catch (e: Throwable) { 0 } },
                 seek = { try { mp.seekTo(it) } catch (_: Throwable) {} },
             ))
-        }, lpTop(8))
+        }
         return col
     }
 
     private fun videoPreview(body: FrameLayout, f: File, thumb: Bitmap?): View {
         val aspect = if (thumb != null && thumb.height > 0) thumb.width.toFloat() / thumb.height else 16f / 9
         val frame = FrameLayout(this)
-        if (thumb != null) frame.addView(imageView(android.graphics.drawable.BitmapDrawable(resources, thumb)),
-            FrameLayout.LayoutParams(MATCH, WRAP))
-        else frame.addView(msgView("🎬 ${f.name}"))
-        val playBtn = button("▶️ Tocar aqui", true) {}
-        frame.addView(playBtn, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
+        if (thumb != null) frame.addView(imageView(BitmapDrawable(resources, thumb)), FrameLayout.LayoutParams(MATCH, WRAP))
+        else frame.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            minimumHeight = dp(140)
+            addView(icon(R.drawable.ic_video, DIM, 40))
+        }, FrameLayout.LayoutParams(MATCH, WRAP))
+        val playBtn = FrameLayout(this).apply { background = rounded(withAlpha(ACCENT, 0xE6), 28) }
+        playBtn.addView(icon(R.drawable.ic_play, 0xFFFFFFFF.toInt(), 30), FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+        frame.addView(playBtn, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER))
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(frame) }
+        if (thumb == null) col.addView(mono("sem miniatura disponível", 10.5f, DIM), lpTop(6))
         playBtn.setOnClickListener {
             stopMedia()
-            val w = (body.width - body.paddingLeft - body.paddingRight).takeIf { it > 0 } ?: (resources.displayMetrics.widthPixels - dp(44))
+            val w = (body.width - body.paddingLeft - body.paddingRight).takeIf { it > 0 } ?: (resources.displayMetrics.widthPixels - dp(60))
             val h = (w / aspect).toInt().coerceAtMost(dp(480))
             val vv = VideoView(this)
             videoView = vv
             col.removeAllViews()
-            val holder = FrameLayout(this)
+            val holder = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
             holder.addView(vv, FrameLayout.LayoutParams(MATCH, h, Gravity.CENTER))
             col.addView(holder, LinearLayout.LayoutParams(MATCH, h))
             col.addView(mediaControls(
@@ -1212,7 +1454,7 @@ class MainActivity : Activity() {
                 dur = { vv.duration.coerceAtLeast(0) },
                 seek = { vv.seekTo(it) },
             ))
-            vv.setOnErrorListener { _, _, _ -> toast("Não consegui tocar esse vídeo aqui; tente \"Abrir em outro app\""); true }
+            vv.setOnErrorListener { _, _, _ -> toast("Não foi possível reproduzir aqui; use \"Abrir externo\""); true }
             vv.setVideoPath(f.path)
             vv.setOnPreparedListener { vv.start() }
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1227,6 +1469,8 @@ class MainActivity : Activity() {
         setText(initial)
         setSingleLine()
         setTextColor(TXT)
+        typeface = MONO
+        backgroundTintList = ColorStateList.valueOf(ACCENT)
         val dot = initial.lastIndexOf('.')
         if (selectUntilExt && dot > 0) setSelection(0, dot) else selectAll()
     }
@@ -1256,7 +1500,7 @@ class MainActivity : Activity() {
                     AppState.selected.remove(path)?.let { AppState.selected[t.absolutePath] = it }
                     mediaScan(oldMedia + FileOps.listForMediaScan(t))
                     dlg.dismiss()
-                    toast("Renomeado para \"${t.name}\" ✅")
+                    toast("Renomeado para \"${t.name}\"")
                     showTab(currentTab)
                 } catch (e: IOException) {
                     et.error = e.message
@@ -1272,6 +1516,32 @@ class MainActivity : Activity() {
         try { MediaScannerConnection.scanFile(applicationContext, paths.toTypedArray(), null, null) } catch (_: Throwable) {}
     }
 
+    private fun simpleList(items: List<Triple<Int, String, () -> Unit>>, lv: ListView) {
+        lv.divider = ColorDrawable(BORDER)
+        lv.dividerHeight = 1
+        lv.adapter = object : BaseAdapter() {
+            override fun getCount() = items.size
+            override fun getItem(position: Int) = items[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                val (ic, text, _) = items[position]
+                val color = when (ic) {
+                    R.drawable.ic_up -> SUB
+                    R.drawable.ic_new_folder -> OK
+                    R.drawable.ic_hidden -> 0xFFB07CF0.toInt()
+                    else -> ACCENT
+                }
+                return LinearLayout(this@MainActivity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(4), dp(12), dp(4), dp(12))
+                    addView(icon(ic, color, 20), LinearLayout.LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(12) })
+                    addView(tv(text, 14f, TXT).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
+                }
+            }
+        }
+        lv.setOnItemClickListener { _, _, pos, _ -> items[pos].third() }
+    }
+
     /** Seletor de pasta de destino (memória interna ou cartão SD), com "criar pasta nova". */
     private fun pickDestination(title: String, onPick: (File, Boolean) -> Unit) {
         val vols = storageRoots()
@@ -1282,33 +1552,34 @@ class MainActivity : Activity() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
         val volRow = LinearLayout(this)
         val volChips = ArrayList<Pair<TextView, File>>()
-        val pathTv = tv("", 13f, TXT, true).apply { setPadding(0, dp(8), 0, dp(4)) }
+        val pathTv = mono("", 11.5f, TXT, true).apply { setPadding(dp(2), dp(10), 0, dp(6)) }
         val lv = ListView(this)
         lateinit var refresh: () -> Unit
-        for ((label, dir) in vols) {
-            val c = chip(if (label.startsWith("Cartão")) "💾 Cartão de memória" else "📱 Memória interna", false) {
+        for ((lbl, dir) in vols) {
+            val isSd = lbl.startsWith("Cartão")
+            val c = chip(if (isSd) "Cartão de memória" else "Memória interna", if (isSd) R.drawable.ic_sd else R.drawable.ic_phone, false) {
                 volRoot = dir; cur = dir; refresh()
             }
             volChips.add(c to dir)
             volRow.addView(c)
         }
         box.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(volRow) })
-        if (sd == null) box.addView(tv("Nenhum cartão de memória encontrado. Coloque o cartão e escaneie de novo.", 12f, SUB).apply { setPadding(0, dp(6), 0, 0) })
+        if (sd == null) box.addView(tv("Nenhum cartão de memória detectado. Insira o cartão e analise novamente.", 12f, WARN).apply { setPadding(0, dp(8), 0, 0) })
         box.addView(pathTv)
+        box.addView(hairline())
         box.addView(lv, LinearLayout.LayoutParams(MATCH, dp(320)))
 
         refresh = {
             volChips.forEach { (c, d) -> styleChip(c, d == volRoot) }
-            pathTv.text = "📍 " + prettyPath(cur.absolutePath)
-            val items = ArrayList<Pair<String, () -> Unit>>()
-            if (cur != volRoot) items.add("⬆  Voltar" to { cur.parentFile?.let { cur = it }; refresh() })
-            items.add("➕  Criar pasta nova aqui" to {
+            pathTv.text = prettyPath(cur.absolutePath)
+            val items = ArrayList<Triple<Int, String, () -> Unit>>()
+            if (cur != volRoot) items.add(Triple(R.drawable.ic_up, "Pasta acima", { cur.parentFile?.let { cur = it }; refresh() }))
+            items.add(Triple(R.drawable.ic_new_folder, "Criar pasta aqui", {
                 newFolderDialog(cur) { created -> cur = created; refresh() }
-            })
+            }))
             val subs = cur.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name.lowercase() } ?: emptyList()
-            for (d in subs) items.add((if (d.name.startsWith(".")) "👻  " else "📁  ") + d.name to { cur = d; refresh() })
-            lv.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, items.map { it.first })
-            lv.setOnItemClickListener { _, _, pos, _ -> items[pos].second() }
+            for (d in subs) items.add(Triple(if (d.name.startsWith(".")) R.drawable.ic_hidden else R.drawable.ic_folder, d.name, { cur = d; refresh() }))
+            simpleList(items, lv)
         }
         refresh()
 
@@ -1324,7 +1595,7 @@ class MainActivity : Activity() {
     private fun newFolderDialog(parent: File, onCreated: (File) -> Unit) {
         val et = nameInput("Nova pasta", false)
         val dlg = AlertDialog.Builder(this)
-            .setTitle("Nome da pasta nova")
+            .setTitle("Nova pasta")
             .setView(padded(et))
             .setPositiveButton("Criar", null)
             .setNegativeButton("Cancelar", null)
@@ -1337,7 +1608,7 @@ class MainActivity : Activity() {
                 when {
                     err != null -> et.error = err
                     d.exists() -> et.error = "Já existe"
-                    !d.mkdirs() -> et.error = "Não consegui criar aqui"
+                    !d.mkdirs() -> et.error = "Não foi possível criar aqui"
                     else -> { dlg.dismiss(); onCreated(d) }
                 }
             }
@@ -1349,20 +1620,18 @@ class MainActivity : Activity() {
     private fun moveSelected() {
         val paths = effectiveSelection()
         if (paths.isEmpty()) return
-        pickDestination("Mover/copiar ${paths.size} item(ns)") { dest, move -> runTransfer(paths, dest, move) }
+        pickDestination("Mover ou copiar ${paths.size} item(ns)") { dest, move -> runTransfer(paths, dest, move) }
     }
 
     private fun runTransfer(paths: List<String>, dest: File, move: Boolean) {
         collapse()
         currentAdapter?.notifyDataSetChanged()
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(16), dp(20), dp(8)) }
-        val label = tv("Preparando…", 13f, TXT)
-        val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 1000; progressTintList = ColorStateList.valueOf(ACCENT)
-        }
+        val label = mono("Preparando…", 11.5f, TXT)
+        val bar = segBar(listOf(0f to ACCENT), 6)
         box.addView(label)
-        box.addView(pb, lpTop(10))
-        val dlg = AlertDialog.Builder(this).setTitle(if (move) "Movendo… 📦" else "Copiando… 📋").setView(box).setCancelable(false).show()
+        box.addView(bar, lpTop(12))
+        val dlg = AlertDialog.Builder(this).setTitle(if (move) "Movendo" else "Copiando").setView(box).setCancelable(false).show()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         thread {
             var ok = 0
@@ -1380,8 +1649,8 @@ class MainActivity : Activity() {
                         if (now - last > 150) {
                             last = now
                             ui.post {
-                                label.text = "(${i + 1}/${paths.size}) ${src.name}\n${fmt(done)} de ${fmt(total)}"
-                                pb.progress = (done * 1000 / total.coerceAtLeast(1)).toInt()
+                                label.text = "[${i + 1}/${paths.size}] ${src.name}\n${fmt(done)} / ${fmt(total)}"
+                                bar.segments = listOf(done.toFloat() / total.coerceAtLeast(1) to ACCENT)
                             }
                         }
                     }
@@ -1405,9 +1674,9 @@ class MainActivity : Activity() {
                 if (move) moved.forEach { AppState.selected.remove(it.first) }
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 dlg.dismiss()
-                var msg = "${if (move) "Movidos" else "Copiados"}: $ok (${fmt(bytes)})\nPara: ${prettyPath(dest.absolutePath)}"
-                if (errors.isNotEmpty()) msg += "\n\n⚠️ Não deu certo com ${errors.size}:\n" + errors.take(5).joinToString("\n") { "• $it" }
-                AlertDialog.Builder(this).setTitle(if (errors.isEmpty()) "Pronto! ✅" else "Terminou com avisos")
+                var msg = "${if (move) "Movidos" else "Copiados"}: $ok (${fmt(bytes)})\nDestino: ${prettyPath(dest.absolutePath)}"
+                if (errors.isNotEmpty()) msg += "\n\nFalharam ${errors.size}:\n" + errors.take(5).joinToString("\n") { "· $it" }
+                AlertDialog.Builder(this).setTitle(if (errors.isEmpty()) "Concluído" else "Concluído com avisos")
                     .setMessage(msg).setPositiveButton("OK", null).show()
                 showTab(currentTab)
             }
@@ -1424,66 +1693,140 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    private fun tinted(res: Int, color: Int, sizeDp: Int): Drawable =
+        getDrawable(res)!!.mutate().apply { setTint(color); setBounds(0, 0, dp(sizeDp), dp(sizeDp)) }
+
+    private fun icon(res: Int, color: Int, sizeDp: Int = 20) = ImageView(this).apply {
+        setImageDrawable(getDrawable(res)!!.mutate().apply { setTint(color) })
+        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+    }
+
+    /** Ícone dentro de um quadrado arredondado com fundo translúcido da mesma cor. */
+    private fun iconBox(res: Int, color: Int, boxDp: Int, iconDp: Int): View = FrameLayout(this).apply {
+        background = rounded(withAlpha(color, 0x24), (boxDp * 0.28f).toInt())
+        addView(icon(res, color, iconDp), FrameLayout.LayoutParams(dp(iconDp), dp(iconDp), Gravity.CENTER))
+        layoutParams = LinearLayout.LayoutParams(dp(boxDp), dp(boxDp))
+    }
+
+    private fun iconButton(res: Int, desc: String, onClick: () -> Unit) = FrameLayout(this).apply {
+        contentDescription = desc
+        background = ripple()
+        addView(icon(res, SUB, 22), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+        setOnClickListener { onClick() }
+    }
+
     private fun tv(text: String, sp: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
         this.text = text
         setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
         setTextColor(color)
-        if (bold) typeface = Typeface.DEFAULT_BOLD
+        if (bold) typeface = MEDIUM
     }
 
-    private fun info(text: String) = tv(text, 12f, SUB).apply { setPadding(dp(16), dp(4), dp(16), dp(8)) }
-
-    private fun bar(fraction: Float, color: Int) = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-        max = 1000
-        progress = (fraction.coerceIn(0f, 1f) * 1000).toInt().let { if (fraction > 0 && it < 8) 8 else it }
-        progressTintList = ColorStateList.valueOf(color)
-        progressBackgroundTintList = ColorStateList.valueOf(TRACK)
-    }
-
-    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
-        setColor(color); cornerRadius = dp(radius).toFloat()
-    }
-
-    private fun chip(text: String, active: Boolean, onClick: () -> Unit) = TextView(this).apply {
+    private fun mono(text: String, sp: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
         this.text = text
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        setPadding(dp(14), dp(8), dp(14), dp(8))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        setTextColor(color)
+        typeface = if (bold) Typeface.create(MONO, Typeface.BOLD) else MONO
+    }
+
+    private fun label(text: String) = tv(text.uppercase(), 10f, SUB, true).apply { letterSpacing = 0.12f }
+
+    private fun kv(k: String, v: String, color: Int) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(label(k))
+        addView(mono(v, 13.5f, color, true))
+    }
+
+    private fun infoBar(main: String, sub: String) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(4), dp(16), dp(10))
+        addView(mono(main, 11.5f, TXT, true))
+        addView(tv(sub, 11.5f, SUB), lpTop(2))
+    }
+
+    private fun hairline() = View(this).apply {
+        setBackgroundColor(BORDER)
+        layoutParams = LinearLayout.LayoutParams(MATCH, 1)
+    }
+
+    private fun segBar(segments: List<Pair<Float, Int>>, heightDp: Int) = SegmentBar(this).apply {
+        this.segments = segments
+        layoutParams = LinearLayout.LayoutParams(MATCH, dp(heightDp))
+    }
+
+    private fun rounded(color: Int, radius: Int, stroke: Int? = null) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+        if (stroke != null) setStroke(maxOf(1, dp(1)), stroke)
+    }
+
+    private fun setBtnIcon(t: TextView, res: Int, color: Int) {
+        if (res == 0) return
+        t.setCompoundDrawablesRelative(tinted(res, color, 18), null, null, null)
+        t.compoundDrawablePadding = if (t.text.isNullOrEmpty()) 0 else dp(8)
+    }
+
+    private fun chip(text: String, iconRes: Int, active: Boolean, onClick: () -> Unit) = TextView(this).apply {
+        this.text = text
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        typeface = MEDIUM
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(12), dp(7), dp(14), dp(7))
         layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = dp(8) }
+        tag = iconRes
         setOnClickListener { onClick() }
         styleChip(this, active)
     }
 
     private fun styleChip(t: TextView, active: Boolean) {
-        t.background = rounded(if (active) ACCENT else CARD, 18)
-        t.setTextColor(if (active) 0xFFFFFFFF.toInt() else TXT)
+        val color = if (active) ACCENT else SUB
+        t.background = rounded(if (active) withAlpha(ACCENT, 0x24) else SURFACE, 16, if (active) withAlpha(ACCENT, 0x99) else BORDER)
+        t.setTextColor(if (active) TXT else SUB)
+        (t.tag as? Int)?.takeIf { it != 0 }?.let { res ->
+            t.setCompoundDrawablesRelative(tinted(res, color, 16), null, null, null)
+            t.compoundDrawablePadding = dp(6)
+        }
     }
 
-    private fun button(text: String, primary: Boolean, onClick: () -> Unit) = TextView(this).apply {
+    private fun button(text: String, iconRes: Int = 0, style: Btn = Btn.SECONDARY, onClick: () -> Unit) = TextView(this).apply {
         this.text = text
         gravity = Gravity.CENTER
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-        typeface = Typeface.DEFAULT_BOLD
-        setTextColor(0xFFFFFFFF.toInt())
-        background = rounded(if (primary) ACCENT else 0xFF33333F.toInt(), 12)
-        setPadding(dp(16), dp(11), dp(16), dp(11))
-        layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(6) }
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+        typeface = MEDIUM
+        val (bg, fg, stroke) = when (style) {
+            Btn.PRIMARY -> Triple(ACCENT, 0xFFFFFFFF.toInt(), null)
+            Btn.DANGER -> Triple(DANGER, 0xFFFFFFFF.toInt(), null)
+            Btn.SECONDARY -> Triple(SURFACE2, TXT, BORDER)
+            Btn.GHOST -> Triple(0, ACCENT, null)
+        }
+        setTextColor(fg)
+        background = rounded(bg, 10, stroke)
+        setPadding(dp(14), dp(10), dp(16), dp(10))
+        layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = dp(8) }
+        setBtnIcon(this, iconRes, fg)
         setOnClickListener { onClick() }
     }
 
     private fun vcol(pad: Int) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(pad, if (pad == 0) 0 else dp(4), pad, pad)
+        setPadding(pad, if (pad == 0) 0 else dp(12), pad, pad)
     }
 
     private fun card(fill: (LinearLayout) -> Unit) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = rounded(CARD, 14)
+        background = rounded(SURFACE, 12, BORDER)
         setPadding(dp(16), dp(14), dp(16), dp(14))
         layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(12) }
         fill(this)
     }
 
+    private fun lpBar(h: Int, top: Int) = LinearLayout.LayoutParams(MATCH, dp(h)).apply { topMargin = dp(top) }
+
     private fun lpTop(top: Int) = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(top) }
+
+    /** Botão de largura total dentro de um card. */
+    private fun lpFull(top: Int) = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(top) }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 }

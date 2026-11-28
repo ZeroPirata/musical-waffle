@@ -11,8 +11,8 @@ android {
         applicationId = "com.limpa.a54"
         minSdk = 30
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
     }
 
     signingConfigs {
@@ -35,7 +35,15 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    testOptions { unitTests.isReturnDefaultValues = true }
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { t ->
+            // Pasta local com o android-all do Robolectric (evita download na hora do teste)
+            System.getProperty("roboDir")?.let { t.systemProperty("robolectric.offline", "true"); t.systemProperty("robolectric.dependency.dir", it) }
+            System.getProperty("shots")?.let { t.systemProperty("shots", it) }
+        }
+    }
     lint {
         abortOnError = false
         checkReleaseBuilds = false
@@ -44,4 +52,5 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }
