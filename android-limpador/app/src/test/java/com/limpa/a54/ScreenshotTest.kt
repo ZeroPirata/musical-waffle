@@ -97,7 +97,9 @@ class ScreenshotTest {
         val cg = MainActivity::class.java.getDeclaredField("collapsedGroups"); cg.isAccessible = true
         @Suppress("UNCHECKED_CAST") (cg.get(a) as HashSet<String>).addAll(listOf("Lixeiras ocultas", "Miniaturas e cache"))
         call(a, "showTab", 4); shot(a, "5b_limpeza_recolhida")
+        AppState.selectedApps.addAll(listOf("com.game.x", "com.spotify.music"))
         call(a, "showTab", 3); shot(a, "6_apps")
+        AppState.selectedApps.clear()
         // pasta Download + visualizador do log
         AppState.selected[File(root, "Download/app-release.apk").path] = 3_000_000
         val f = MainActivity::class.java.getDeclaredField("folderNode"); f.isAccessible = true

@@ -22,7 +22,7 @@ inclusive itens ocultos, e permite visualizar, renomear, mover para o cartão de
 | Resumo | Gráfico de uso, distribuição por tipo (apps, vídeos, imagens…, sistema), potencial de limpeza, equivalência do espaço livre |
 | Arquivos | 500 maiores arquivos, com filtro por tipo |
 | Pastas | Navegador ordenado por tamanho, com trilha de navegação |
-| Apps | Apps por tamanho ou por tempo sem uso → limpar cache/dados, desinstalar |
+| Apps | Apps por tamanho ou por tempo sem uso → limpar cache/dados, desinstalar; vários de uma vez em fila |
 | Limpeza | Grupos recolhíveis: lixeiras ocultas, miniaturas/cache, mídias de mensageiros, duplicados, APKs, itens ocultos, logs, pastas vazias |
 
 ### Visualizador
@@ -32,6 +32,8 @@ PDF (1ª página), ZIP (lista de entradas), APK (versão e se já está instalad
 e texto/log (últimas 25 linhas, numeradas). Também mostra caminho, tamanho em bytes, data e tipo MIME.
 
 ### Gerenciar
+
+Todas as listas têm "Selecionar tudo" e "Inverter".
 
 Renomear, mover/copiar para o cartão de memória ou outra pasta (com criação de pasta) e excluir.
 Entre volumes, o app copia, confere o tamanho e só então remove o original.
@@ -47,6 +49,7 @@ atualizam o arquivo. O topo mostra a data da análise; use o botão de atualizar
 - `Android/data` e `Android/obb` não podem ser lidos; o tamanho aparece por app na aba Apps.
 - Cache de outros apps só pode ser limpo pela tela do próprio app (o LimpaA54 abre essa tela).
 - A lixeira da Galeria fica dentro da Galeria.
+- Desinstalar exige confirmação do sistema para cada app; a fila abre as confirmações em sequência.
 
 ## Desenvolvimento
 

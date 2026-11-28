@@ -72,6 +72,8 @@ object AppState {
     var apps: List<AppInfo>? = null
     var appsLoading = false
     val selected = LinkedHashMap<String, Long>()
+    /** apps marcados para desinstalar em lote (nomes de pacote) */
+    val selectedApps = LinkedHashSet<String>()
     /** carregando a análise salva no armazenamento do app */
     var loadingSaved = false
     var triedLoad = false
@@ -117,6 +119,16 @@ class MainActivity : Activity() {
     private lateinit var headerUsed: TextView
     private lateinit var headerFree: TextView
     private val collapsedGroups = HashSet<String>()
+    private lateinit var fileSelBtns: LinearLayout
+    private lateinit var appSelBtns: LinearLayout
+
+    // Fila de desinstalação em lote
+    private val uninstallQueue = ArrayDeque<AppInfo>()
+    private var uninstallCurrent: AppInfo? = null
+    private var uninstallTotal = 0
+    private val uninstallDone = ArrayList<AppInfo>()
+    private val uninstallSkipped = ArrayList<AppInfo>()
+    private val REQ_UNINSTALL = 4242
     private lateinit var headerBar: SegmentBar
     private lateinit var selBar: LinearLayout
     private lateinit var selText: TextView
@@ -202,10 +214,16 @@ class MainActivity : Activity() {
         selCol.addView(selText)
         selRow.addView(selCol, LinearLayout.LayoutParams(0, WRAP, 1f))
         selRow.addView(iconButton(R.drawable.ic_close, "Limpar seleção") {
-            AppState.selected.clear(); updateSelBar(); currentAdapter?.notifyDataSetChanged()
+            if (currentTab == 3) AppState.selectedApps.clear() else AppState.selected.clear()
+            updateSelBar(); currentAdapter?.notifyDataSetChanged()
         })
-        selRow.addView(button("Mover", R.drawable.ic_move, Btn.SECONDARY) { moveSelected() })
-        selRow.addView(button("Excluir", R.drawable.ic_delete, Btn.DANGER) { confirmDelete() })
+        fileSelBtns = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        fileSelBtns.addView(button("Mover", R.drawable.ic_move, Btn.SECONDARY) { moveSelected() })
+        fileSelBtns.addView(button("Excluir", R.drawable.ic_delete, Btn.DANGER) { confirmDelete() })
+        selRow.addView(fileSelBtns)
+        appSelBtns = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        appSelBtns.addView(button("Desinstalar", R.drawable.ic_delete, Btn.DANGER) { confirmBatchUninstall() })
+        selRow.addView(appSelBtns)
         selBar.addView(selRow)
         root.addView(selBar)
 
@@ -722,7 +740,8 @@ class MainActivity : Activity() {
         val total = all.sumOf { it.size }
         val top = all.sortedByDescending { it.size }.take(500)
         col.addView(infoBar("${fmtN(all.size)} ARQUIVOS  ·  ${fmt(total)}" + (if (all.size > 500) "  ·  TOP 500" else ""),
-            "Toque para visualizar. Caixa ou toque longo para selecionar."))
+            "Toque para visualizar. Caixa ou toque longo para selecionar.",
+            selectionTools { top.map { it.path to it.size } }))
         val max = (top.firstOrNull()?.size ?: 1L).coerceAtLeast(1)
         col.addView(list(top.map { fileRow(it, max) }), LinearLayout.LayoutParams(MATCH, 0, 1f))
     }
@@ -779,6 +798,13 @@ class MainActivity : Activity() {
             bar.addView(mono("${fmt(node.size)}  ·  ${fmtN(node.count)} ARQ  ·  ${node.dirs.count { !it.deleted }} PASTAS", 11.5f, SUB), LinearLayout.LayoutParams(0, WRAP, 1f))
             bar.addView(button("Subir", R.drawable.ic_up, Btn.GHOST) { folderNode = node.parent; showTab(2) })
             col.addView(bar)
+            col.addView(FrameLayout(this).apply {
+                setPadding(dp(16), 0, dp(16), dp(10))
+                addView(selectionTools {
+                    node.dirs.filter { !it.deleted && !it.locked }.map { it.path to it.size } +
+                        node.files.filter { !it.deleted }.map { it.path to it.size }
+                })
+            })
             col.addView(hairline())
             val max = node.size.coerceAtLeast(1)
             if (node.locked) {
@@ -838,8 +864,20 @@ class MainActivity : Activity() {
         val shown = apps.filter { showSystemApps || !it.system }.let { l ->
             if (appSortByUse) l.sortedWith(compareBy<AppInfo> { it.lastUsed }.thenByDescending { it.total }) else l
         }
+        val removable = shown.filter { !it.system }
+        val tools = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        tools.addView(smallAction("Selecionar tudo (${removable.size})", R.drawable.ic_select_all) {
+            if (removable.all { it.pkg in AppState.selectedApps }) removable.forEach { AppState.selectedApps.remove(it.pkg) }
+            else removable.forEach { AppState.selectedApps.add(it.pkg) }
+            updateSelBar(); currentAdapter?.notifyDataSetChanged()
+        })
+        tools.addView(smallAction("Inverter", R.drawable.ic_swap) {
+            removable.forEach { if (!AppState.selectedApps.remove(it.pkg)) AppState.selectedApps.add(it.pkg) }
+            updateSelBar(); currentAdapter?.notifyDataSetChanged()
+        })
         col.addView(infoBar("${shown.size} APPS  ·  ${fmt(shown.sumOf { it.total })}  ·  CACHE ${fmt(shown.sumOf { it.cacheBytes })}",
-            "Toque em um app para limpar cache/dados ou desinstalar."))
+            "Toque em um app para ver opções. Caixa ou toque longo para marcar e desinstalar vários.",
+            HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tools) }))
         val max = (shown.maxOfOrNull { it.total } ?: 1L).coerceAtLeast(1)
         val now = System.currentTimeMillis()
         val rows = shown.map { a ->
@@ -850,9 +888,92 @@ class MainActivity : Activity() {
             Row(a.label + (if (a.system) "  [sistema]" else ""),
                 "app ${fmt(a.appBytes)} · dados ${fmt(a.dataBytes - a.cacheBytes)} · cache ${fmt(a.cacheBytes)}\n$used",
                 a.total, appIcon = { appIcon(a.pkg) }, fraction = a.total.toFloat() / max, barColor = APPS_COLOR,
+                groupChecked = if (a.system) null else ({ a.pkg in AppState.selectedApps }),
+                onGroupCheck = if (a.system) null else ({ toggleApp(a.pkg) }),
+                onLong = if (a.system) null else ({ toggleApp(a.pkg) }),
                 onClick = { appDialog(a) })
         }
         col.addView(list(rows), LinearLayout.LayoutParams(MATCH, 0, 1f))
+    }
+
+    private fun toggleApp(pkg: String) {
+        if (!AppState.selectedApps.remove(pkg)) AppState.selectedApps.add(pkg)
+        updateSelBar()
+        currentAdapter?.notifyDataSetChanged()
+    }
+
+    private fun isInstalled(pkg: String) = try { packageManager.getPackageInfo(pkg, 0); true } catch (e: Exception) { false }
+
+    private fun confirmBatchUninstall() {
+        val apps = AppState.apps.orEmpty().filter { it.pkg in AppState.selectedApps && !it.system }
+        if (apps.isEmpty()) return
+        val list = apps.take(10).joinToString("\n") { "· ${it.label}  (${fmt(it.total)})" } + if (apps.size > 10) "\n+ ${apps.size - 10} apps" else ""
+        AlertDialog.Builder(this)
+            .setTitle("Desinstalar ${apps.size} ${if (apps.size == 1) "app" else "apps"}?")
+            .setMessage("Libera aproximadamente ${fmt(apps.sumOf { it.total })}.\n\n" +
+                "O Android exige confirmar cada desinstalação: as janelas vão aparecer uma após a outra, basta tocar em OK em cada uma.\n\n$list")
+            .setPositiveButton("Começar") { _, _ ->
+                uninstallQueue.clear(); uninstallQueue.addAll(apps)
+                uninstallTotal = apps.size
+                uninstallDone.clear(); uninstallSkipped.clear()
+                uninstallNext()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun uninstallNext() {
+        val a = uninstallQueue.removeFirstOrNull()
+        if (a == null) { finishBatchUninstall(); return }
+        uninstallCurrent = a
+        if (!isInstalled(a.pkg)) { uninstallDone.add(a); uninstallNext(); return }
+        toast("Desinstalando ${uninstallTotal - uninstallQueue.size} de $uninstallTotal: ${a.label}")
+        val i = Intent(Intent.ACTION_UNINSTALL_PACKAGE, Uri.parse("package:${a.pkg}"))
+            .putExtra(Intent.EXTRA_RETURN_RESULT, true)
+        try {
+            startActivityForResult(i, REQ_UNINSTALL)
+        } catch (e: Exception) {
+            try { startActivityForResult(Intent(Intent.ACTION_DELETE, Uri.parse("package:${a.pkg}")), REQ_UNINSTALL) }
+            catch (e2: Exception) { uninstallSkipped.add(a); uninstallNext() }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_UNINSTALL) return
+        val a = uninstallCurrent ?: return
+        uninstallCurrent = null
+        if (!isInstalled(a.pkg)) {
+            uninstallDone.add(a)
+            AppState.selectedApps.remove(a.pkg)
+            ui.postDelayed({ uninstallNext() }, 300)
+        } else {
+            uninstallSkipped.add(a)
+            if (uninstallQueue.isEmpty()) { finishBatchUninstall(); return }
+            AlertDialog.Builder(this)
+                .setTitle("${a.label} não foi desinstalado")
+                .setMessage("Continuar com os próximos ${uninstallQueue.size}?")
+                .setPositiveButton("Continuar") { _, _ -> uninstallNext() }
+                .setNegativeButton("Parar") { _, _ -> uninstallSkipped.addAll(uninstallQueue); uninstallQueue.clear(); finishBatchUninstall() }
+                .setCancelable(false)
+                .show()
+        }
+    }
+
+    private fun finishBatchUninstall() {
+        val done = uninstallDone.toList()
+        val skipped = uninstallSkipped.toList()
+        uninstallDone.clear(); uninstallSkipped.clear(); uninstallTotal = 0
+        val gone = done.map { it.pkg }.toSet()
+        AppState.apps = AppState.apps?.filter { it.pkg !in gone }
+        reloadAppsOnResume = false
+        var msg = "Desinstalados: ${done.size}\nLiberado: ~${fmt(done.sumOf { it.total })}"
+        if (skipped.isNotEmpty()) msg += "\n\nNão desinstalados (${skipped.size}):\n" + skipped.take(8).joinToString("\n") { "· ${it.label}" }
+        AlertDialog.Builder(this).setTitle("Concluído").setMessage(msg).setPositiveButton("OK", null).show()
+        showTab(currentTab)
+        loadApps(force = true)
     }
 
     private fun appIcon(pkg: String): Drawable? = iconCache.getOrPut(pkg) {
@@ -898,6 +1019,10 @@ class MainActivity : Activity() {
                 collapsedGroups.clear(); refillJunk(rows, groups, null)
             },
         ))
+        col.addView(FrameLayout(this).apply {
+            setPadding(dp(16), dp(2), dp(16), dp(6))
+            addView(selectionTools { groups.flatMap { g -> g.items.map { it.path to it.size } }.distinctBy { it.first } })
+        })
         col.addView(infoBar("POTENCIAL ${fmt(groups.sumOf { it.total })}  ·  ${fmtN(groups.sumOf { it.items.size })} ITENS",
             "Toque no cabeçalho para recolher ou expandir. A caixa do cabeçalho seleciona o grupo inteiro."))
         fillJunk(rows, groups)
@@ -1013,6 +1138,17 @@ class MainActivity : Activity() {
     }
 
     private fun updateSelBar() {
+        if (currentTab == 3) {
+            val apps = AppState.apps.orEmpty().filter { it.pkg in AppState.selectedApps }
+            if (apps.isEmpty()) { selBar.visibility = View.GONE; return }
+            selText.text = "${apps.size} ${if (apps.size == 1) "app" else "apps"} · ${fmt(apps.sumOf { it.total })}"
+            fileSelBtns.visibility = View.GONE
+            appSelBtns.visibility = View.VISIBLE
+            selBar.visibility = View.VISIBLE
+            return
+        }
+        fileSelBtns.visibility = View.VISIBLE
+        appSelBtns.visibility = View.GONE
         if (AppState.selected.isEmpty()) { selBar.visibility = View.GONE; return }
         val eff = effectiveSelection()
         val total = eff.sumOf { AppState.selected[it] ?: 0L }
@@ -1864,11 +2000,43 @@ class MainActivity : Activity() {
         addView(mono(v, 13.5f, color, true))
     }
 
-    private fun infoBar(main: String, sub: String) = LinearLayout(this).apply {
+    private fun infoBar(main: String, sub: String, tools: View? = null) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(4), dp(16), dp(10))
         addView(mono(main, 11.5f, TXT, true))
         addView(tv(sub, 11.5f, SUB), lpTop(2))
+        if (tools != null) addView(tools, lpTop(8))
+    }
+
+    private fun smallAction(text: String, iconRes: Int, onClick: () -> Unit) = TextView(this).apply {
+        this.text = text
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        typeface = MEDIUM
+        setTextColor(ACCENT)
+        gravity = Gravity.CENTER_VERTICAL
+        background = rounded(withAlpha(ACCENT, 0x14), 8, withAlpha(ACCENT, 0x55))
+        setPadding(dp(10), dp(6), dp(12), dp(6))
+        setCompoundDrawablesRelative(tinted(iconRes, ACCENT, 16), null, null, null)
+        compoundDrawablePadding = dp(6)
+        layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = dp(8) }
+        setOnClickListener { onClick() }
+    }
+
+    /** Botões "Selecionar tudo" e "Inverter" para os itens da lista atual. */
+    private fun selectionTools(items: () -> List<Pair<String, Long>>): View {
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val n = items().size
+        row.addView(smallAction("Selecionar tudo ($n)", R.drawable.ic_select_all) {
+            val its = items()
+            if (its.all { it.first in AppState.selected }) its.forEach { AppState.selected.remove(it.first) }
+            else its.forEach { AppState.selected[it.first] = it.second }
+            updateSelBar(); currentAdapter?.notifyDataSetChanged()
+        })
+        row.addView(smallAction("Inverter", R.drawable.ic_swap) {
+            for ((k, v) in items()) if (AppState.selected.remove(k) == null) AppState.selected[k] = v
+            updateSelBar(); currentAdapter?.notifyDataSetChanged()
+        })
+        return HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }
     }
 
     private fun hairline() = View(this).apply {
