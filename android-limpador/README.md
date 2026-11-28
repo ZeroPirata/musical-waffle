@@ -23,7 +23,7 @@ inclusive itens ocultos, e permite visualizar, renomear, mover para o cartão de
 | Arquivos | 500 maiores arquivos, com filtro por tipo |
 | Pastas | Navegador ordenado por tamanho, com trilha de navegação |
 | Apps | Apps por tamanho ou por tempo sem uso → limpar cache/dados, desinstalar |
-| Limpeza | Lixeiras ocultas, miniaturas/cache, mídias de mensageiros, duplicados, APKs, itens ocultos, logs, pastas vazias |
+| Limpeza | Grupos recolhíveis: lixeiras ocultas, miniaturas/cache, mídias de mensageiros, duplicados, APKs, itens ocultos, logs, pastas vazias |
 
 ### Visualizador
 
@@ -35,6 +35,12 @@ e texto/log (últimas 25 linhas, numeradas). Também mostra caminho, tamanho em 
 
 Renomear, mover/copiar para o cartão de memória ou outra pasta (com criação de pasta) e excluir.
 Entre volumes, o app copia, confere o tamanho e só então remove o original.
+
+### Análise salva
+
+A última análise fica gravada em `files/ultima-analise.bin` (armazenamento interno do app) e é recarregada
+ao abrir, mesmo que o Android tenha fechado o app em segundo plano. Exclusões, renomeações e movimentações
+atualizam o arquivo. O topo mostra a data da análise; use o botão de atualizar para refazer.
 
 ## Limites do Android (sem root)
 

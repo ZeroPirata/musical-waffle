@@ -4,6 +4,10 @@ import android.content.Context
 import android.media.MediaScannerConnection
 import android.os.SystemClock
 import android.provider.MediaStore
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
@@ -326,71 +330,77 @@ class ScanResult {
 
     /** Tira um caminho (arquivo ou pasta) da árvore, ex: depois de mover ou renomear. */
     fun removePath(p: String) {
-        fileIndex[p]?.takeIf { !it.deleted }?.let { removeFile(it); return }
-        dirIndex[p]?.takeIf { !it.deleted && it.parent != null }?.let { removeDir(it) }
+        synchronized(this) {
+            fileIndex[p]?.takeIf { !it.deleted }?.let { removeFile(it); return }
+            dirIndex[p]?.takeIf { !it.deleted && it.parent != null }?.let { removeDir(it) }
+        }
     }
 
     /** Coloca na árvore um caminho que passou a existir (arquivo movido, copiado, renomeado...). */
     fun addPath(p: String) {
-        if (roots.none { p.startsWith(it.path + "/") }) return
-        if (fileIndex[p]?.deleted == false || dirIndex[p]?.deleted == false) return
-        val f = File(p)
-        val parentPath = f.parent ?: return
-        val parentNode = dirIndex[parentPath]?.takeIf { !it.deleted }
-        if (parentNode == null) { addPath(parentPath); return } // ler a pasta-mãe já inclui este item
-        if (f.isDirectory) {
-            val n = DirNode(p, f.name, parentNode)
-            walk(f, n)
-            parentNode.dirs.add(n)
-            dirIndex[p] = n
-            propagate(parentNode, n.size, n.count)
-        } else if (f.exists()) {
-            val e = FileEntry(p, f.name, f.length(), f.lastModified(), parentNode)
-            parentNode.files.add(e)
-            files.add(e)
-            fileIndex[p] = e
-            propagate(parentNode, e.size, 1)
+        synchronized(this) {
+            if (roots.none { p.startsWith(it.path + "/") }) return
+            if (fileIndex[p]?.deleted == false || dirIndex[p]?.deleted == false) return
+            val f = File(p)
+            val parentPath = f.parent ?: return
+            val parentNode = dirIndex[parentPath]?.takeIf { !it.deleted }
+            if (parentNode == null) { addPath(parentPath); return } // ler a pasta-mãe já inclui este item
+            if (f.isDirectory) {
+                val n = DirNode(p, f.name, parentNode)
+                walk(f, n)
+                parentNode.dirs.add(n)
+                dirIndex[p] = n
+                propagate(parentNode, n.size, n.count)
+            } else if (f.exists()) {
+                val e = FileEntry(p, f.name, f.length(), f.lastModified(), parentNode)
+                parentNode.files.add(e)
+                files.add(e)
+                fileIndex[p] = e
+                propagate(parentNode, e.size, 1)
+            }
         }
     }
 
     fun deletePaths(ctx: Context, paths: List<String>, sizes: Map<String, Long>): DeleteResult {
-        var ok = 0
-        var failed = 0
-        var freed = 0L
-        val failedPaths = ArrayList<String>()
-        val scanAfter = ArrayList<String>()
-        for (p in paths) {
-            val f = File(p)
-            val isDir = f.isDirectory
-            if (isDir) {
-                val before = dirIndex[p]?.size ?: sizes[p] ?: 0L
-                f.deleteRecursively()
-                val node = dirIndex[p]
-                if (!f.exists()) {
-                    node?.let { removeDir(it) }
-                    ok++; freed += before
+        synchronized(this) {
+            var ok = 0
+            var failed = 0
+            var freed = 0L
+            val failedPaths = ArrayList<String>()
+            val scanAfter = ArrayList<String>()
+            for (p in paths) {
+                val f = File(p)
+                val isDir = f.isDirectory
+                if (isDir) {
+                    val before = dirIndex[p]?.size ?: sizes[p] ?: 0L
+                    f.deleteRecursively()
+                    val node = dirIndex[p]
+                    if (!f.exists()) {
+                        node?.let { removeDir(it) }
+                        ok++; freed += before
+                    } else {
+                        failed++; failedPaths.add(p)
+                        node?.let { refreshDir(it) }
+                        val after = dirIndex[p]?.size ?: before
+                        freed += (before - after).coerceAtLeast(0)
+                    }
                 } else {
-                    failed++; failedPaths.add(p)
-                    node?.let { refreshDir(it) }
-                    val after = dirIndex[p]?.size ?: before
-                    freed += (before - after).coerceAtLeast(0)
+                    val size = fileIndex[p]?.size ?: sizes[p] ?: f.length()
+                    if (f.delete() || !f.exists()) {
+                        fileIndex[p]?.let { removeFile(it) }
+                        ok++; freed += size
+                        scanAfter.add(p)
+                    } else {
+                        failed++; failedPaths.add(p)
+                    }
                 }
-            } else {
-                val size = fileIndex[p]?.size ?: sizes[p] ?: f.length()
-                if (f.delete() || !f.exists()) {
-                    fileIndex[p]?.let { removeFile(it) }
-                    ok++; freed += size
-                    scanAfter.add(p)
-                } else {
-                    failed++; failedPaths.add(p)
-                }
+                cleanupMediaStore(ctx, p, isDir)
             }
-            cleanupMediaStore(ctx, p, isDir)
+            if (scanAfter.isNotEmpty()) {
+                try { MediaScannerConnection.scanFile(ctx, scanAfter.toTypedArray(), null, null) } catch (_: Exception) {}
+            }
+            return DeleteResult(ok, failed, freed, failedPaths)
         }
-        if (scanAfter.isNotEmpty()) {
-            try { MediaScannerConnection.scanFile(ctx, scanAfter.toTypedArray(), null, null) } catch (_: Exception) {}
-        }
-        return DeleteResult(ok, failed, freed, failedPaths)
     }
 
     private fun cleanupMediaStore(ctx: Context, p: String, isDir: Boolean) {
@@ -402,7 +412,83 @@ class ScanResult {
         }
     }
 
+    // ---------- Salvar / carregar (sobrevive ao Android fechar o app) ----------
+
+    var scanTime = 0L
+    var scanMillis = 0L
+
+    /** Grava a árvore inteira num arquivo binário compacto. */
+    fun save(f: File) = synchronized(this) {
+        val tmp = File(f.path + ".tmp")
+        DataOutputStream(BufferedOutputStream(tmp.outputStream(), 1 shl 16)).use { out ->
+            out.writeUTF(MAGIC)
+            out.writeLong(scanTime)
+            out.writeLong(scanMillis)
+            out.writeInt(roots.size)
+            fun writeDir(n: DirNode) {
+                out.writeBoolean(n.locked)
+                val fs = n.files.filter { !it.deleted }
+                out.writeInt(fs.size)
+                for (e in fs) { out.writeUTF(e.name); out.writeLong(e.size); out.writeLong(e.modified) }
+                val ds = n.dirs.filter { !it.deleted }
+                out.writeInt(ds.size)
+                for (d in ds) { out.writeUTF(d.name); writeDir(d) }
+            }
+            for (r in roots) { out.writeUTF(r.name); out.writeUTF(r.path); writeDir(r) }
+            val groups = dupGroups.map { g -> g.filter { !it.deleted } }.filter { it.size > 1 }
+            out.writeInt(groups.size)
+            for (g in groups) { out.writeInt(g.size); g.forEach { out.writeUTF(it.path) } }
+        }
+        if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+    }
+
     companion object {
+        private const val MAGIC = "LIMPA-SCAN-1"
+
+        /** Lê uma análise salva; null se não existir ou estiver corrompida. */
+        fun load(f: File): ScanResult? {
+            if (!f.exists()) return null
+            return try {
+                DataInputStream(BufferedInputStream(f.inputStream(), 1 shl 16)).use { inp ->
+                    if (inp.readUTF() != MAGIC) return null
+                    val res = ScanResult()
+                    res.scanTime = inp.readLong()
+                    res.scanMillis = inp.readLong()
+                    fun readDir(n: DirNode) {
+                        n.locked = inp.readBoolean()
+                        repeat(inp.readInt()) {
+                            val name = inp.readUTF()
+                            val e = FileEntry(n.path + "/" + name, name, inp.readLong(), inp.readLong(), n)
+                            n.files.add(e); res.files.add(e); res.fileIndex[e.path] = e
+                            n.size += e.size; n.count++
+                        }
+                        repeat(inp.readInt()) {
+                            val name = inp.readUTF()
+                            val d = DirNode(n.path + "/" + name, name, n)
+                            n.dirs.add(d); res.dirIndex[d.path] = d
+                            readDir(d)
+                            n.size += d.size; n.count += d.count
+                        }
+                    }
+                    repeat(inp.readInt()) {
+                        val label = inp.readUTF()
+                        val path = inp.readUTF()
+                        val r = DirNode(path, label, null)
+                        res.roots.add(r); res.dirIndex[path] = r
+                        readDir(r)
+                    }
+                    val groups = ArrayList<List<FileEntry>>()
+                    repeat(inp.readInt()) {
+                        val g = ArrayList<FileEntry>()
+                        repeat(inp.readInt()) { res.fileIndex[inp.readUTF()]?.let { g.add(it) } }
+                        if (g.size > 1) groups.add(g)
+                    }
+                    res.dupGroups = groups
+                    res
+                }
+            } catch (e: Exception) { null }
+        }
+
         fun scan(roots: List<Pair<String, File>>, progress: (String) -> Unit): ScanResult {
             val res = ScanResult()
             res.progress = progress

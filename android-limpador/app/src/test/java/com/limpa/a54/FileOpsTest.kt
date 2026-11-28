@@ -114,4 +114,32 @@ class FileOpsTest {
         // grupos de lixo enxergam o APK
         assertTrue(res.junkGroups().first { it.title.startsWith("Instaladores") }.items.isNotEmpty())
     }
+
+    @Test fun saveAndLoadKeepsTheWholeAnalysis() {
+        val root = tmp.newFolder("vol")
+        val big = "x".repeat(300_000)
+        file(root, "DCIM/Camera/a.mp4", big)
+        file(root, "DCIM/Camera/b.mp4", big)
+        file(root, ".oculta/x.bin", "123")
+        File(root, "Vazia").mkdirs()
+        val res = ScanResult.scan(listOf("Memória interna" to root)) {}
+        res.scanTime = 1234L
+        res.removePath(File(root, ".oculta/x.bin").absolutePath) // excluídos não voltam
+        val f = File(tmp.root, "scan.bin")
+        res.save(f)
+        val back = ScanResult.load(f)!!
+        assertEquals(1234L, back.scanTime)
+        assertEquals(res.roots[0].size, back.roots[0].size)
+        assertEquals(600_000L, back.roots[0].size)
+        assertEquals(2, back.live().size)
+        assertTrue(back.dirIndex.containsKey(File(root, "Vazia").absolutePath))
+        assertEquals(File(root, "DCIM/Camera/a.mp4").absolutePath, back.fileIndex[File(root, "DCIM/Camera/a.mp4").absolutePath]!!.path)
+        assertEquals(2, back.dupGroups.single().size) // duplicados preservados
+    }
+
+    @Test fun loadOfMissingOrCorruptFileIsNull() {
+        assertEquals(null, ScanResult.load(File(tmp.root, "nao-existe.bin")))
+        val bad = file(tmp.root, "ruim.bin", "lixo")
+        assertEquals(null, ScanResult.load(bad))
+    }
 }

@@ -72,6 +72,10 @@ object AppState {
     var apps: List<AppInfo>? = null
     var appsLoading = false
     val selected = LinkedHashMap<String, Long>()
+    /** carregando a análise salva no armazenamento do app */
+    var loadingSaved = false
+    var triedLoad = false
+    val saver: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newSingleThreadExecutor()
 }
 
 class Row(
@@ -95,6 +99,11 @@ class Row(
     val expand: String? = null,
     val expandDir: Boolean = false,
     val longExpands: Boolean = false,
+    /** cabeçalho de grupo: caixa que seleciona o grupo inteiro */
+    val groupChecked: (() -> Boolean)? = null,
+    val onGroupCheck: (() -> Unit)? = null,
+    /** ícone à direita (ex.: seta de recolher/expandir) */
+    val trailingIcon: Int = 0,
 )
 
 private class Entry(val label: String, val icon: Int, val color: Int, val size: Long, val onClick: (() -> Unit)?)
@@ -104,7 +113,10 @@ enum class Btn { PRIMARY, SECONDARY, DANGER, GHOST }
 class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var content: FrameLayout
-    private lateinit var headerText: TextView
+    private lateinit var headerSub: TextView
+    private lateinit var headerUsed: TextView
+    private lateinit var headerFree: TextView
+    private val collapsedGroups = HashSet<String>()
     private lateinit var headerBar: SegmentBar
     private lateinit var selBar: LinearLayout
     private lateinit var selText: TextView
@@ -157,13 +169,20 @@ class MainActivity : Activity() {
         appBar.addView(iconBox(R.drawable.ic_data_usage, ACCENT, 38, 22), LinearLayout.LayoutParams(dp(38), dp(38)).apply { rightMargin = dp(12) })
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         titles.addView(tv("LimpaA54", 17f, TXT, true))
-        headerText = mono("", 10.5f, SUB)
-        titles.addView(headerText)
+        headerSub = mono("", 10.5f, DIM)
+        titles.addView(headerSub)
         appBar.addView(titles, LinearLayout.LayoutParams(0, WRAP, 1f))
         appBar.addView(iconButton(R.drawable.ic_refresh, "Analisar") { startScan() })
         root.addView(appBar)
         headerBar = SegmentBar(this)
-        root.addView(headerBar, LinearLayout.LayoutParams(MATCH, dp(5)).apply { setMargins(dp(16), dp(2), dp(16), dp(10)) })
+        root.addView(headerBar, LinearLayout.LayoutParams(MATCH, dp(6)).apply { setMargins(dp(16), dp(4), dp(16), 0) })
+        val legend = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(6), dp(16), dp(10)) }
+        headerUsed = mono("", 11f, SUB)
+        legend.addView(headerUsed, LinearLayout.LayoutParams(0, WRAP, 1f))
+        legend.addView(tv("LIVRE ", 10f, SUB, true).apply { letterSpacing = 0.1f })
+        headerFree = mono("", 13f, OK, true)
+        legend.addView(headerFree)
+        root.addView(legend)
         root.addView(hairline())
 
         content = FrameLayout(this)
@@ -218,6 +237,8 @@ class MainActivity : Activity() {
         root.addView(nav)
 
         setContentView(root)
+        restoreSaved()
+        loadApps()
     }
 
     override fun onResume() {
@@ -290,9 +311,17 @@ class MainActivity : Activity() {
     private fun updateHeader() {
         val total = totalBytes()
         val free = freeBytes()
-        if (total <= 0) { headerText.text = "ARMAZENAMENTO INDISPONÍVEL"; return }
+        headerSub.text = when {
+            AppState.scanning -> "ANALISANDO…"
+            AppState.loadingSaved -> "CARREGANDO ÚLTIMA ANÁLISE…"
+            AppState.scan != null -> "ANÁLISE DE " + SimpleDateFormat("dd/MM 'ÀS' HH:mm", PT_BR).format(Date(AppState.scanTime))
+            else -> "ANALISADOR DE ARMAZENAMENTO"
+        }
+        if (total <= 0) { headerUsed.text = "ARMAZENAMENTO INDISPONÍVEL"; headerFree.text = "—"; return }
         val used = total - free
-        headerText.text = "INTERNO  ${fmt(used)} / ${fmt(total)}  ·  LIVRE ${fmt(free)}"
+        headerUsed.text = "${fmt(used)} / ${fmt(total)}  ·  ${used * 100 / total}%"
+        headerFree.text = fmt(free)
+        headerFree.setTextColor(if (free < total / 10) DANGER else OK)
         val dist = distribution()
         headerBar.segments = if (dist != null) dist.map { it.size.toFloat() / total to it.color }
         else listOf(used.toFloat() / total to ACCENT)
@@ -371,11 +400,44 @@ class MainActivity : Activity() {
                 AppState.scanning = false
                 AppState.scanTime = System.currentTimeMillis()
                 AppState.scanMillis = SystemClock.uptimeMillis() - t0
+                res?.scanTime = AppState.scanTime
+                res?.scanMillis = AppState.scanMillis
+                persist()
                 if (res == null) toast("Falha na análise. Tente novamente.")
                 showTab(currentTab)
             }
         }
         loadApps(force = true)
+    }
+
+    private fun savedScanFile() = File(filesDir, "ultima-analise.bin")
+
+    /** Salva a análise atual em segundo plano (o Android pode fechar o app a qualquer momento). */
+    private fun persist() {
+        val s = AppState.scan ?: return
+        val f = savedScanFile()
+        AppState.saver.execute { try { s.save(f) } catch (_: Throwable) {} }
+    }
+
+    /** Ao abrir o app sem análise na memória, recupera a última salva. */
+    private fun restoreSaved() {
+        if (AppState.scan != null || AppState.scanning || AppState.loadingSaved || AppState.triedLoad) return
+        AppState.triedLoad = true
+        val f = savedScanFile()
+        if (!f.exists()) return
+        AppState.loadingSaved = true
+        thread {
+            val res = ScanResult.load(f)
+            ui.post {
+                AppState.loadingSaved = false
+                if (res != null && AppState.scan == null && !AppState.scanning) {
+                    AppState.scan = res
+                    AppState.scanTime = res.scanTime
+                    AppState.scanMillis = res.scanMillis
+                }
+                showTab(currentTab)
+            }
+        }
     }
 
     private fun loadApps(force: Boolean = false) {
@@ -419,6 +481,14 @@ class MainActivity : Activity() {
                 statusView = mono(AppState.scanStatus, 11.5f, SUB)
                 it.addView(statusView, lpTop(4))
                 it.addView(tv("Pode levar alguns minutos com muitos arquivos. Mantenha o app aberto.", 12f, DIM), lpTop(8))
+            })
+        } else if (AppState.loadingSaved) {
+            col.addView(card {
+                it.addView(label("Carregando última análise"))
+                it.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    isIndeterminate = true
+                    indeterminateTintList = ColorStateList.valueOf(ACCENT)
+                }, lpTop(8))
             })
         } else if (allFiles && scan == null) {
             col.addView(card {
@@ -617,7 +687,9 @@ class MainActivity : Activity() {
             setPadding(dp(32), dp(32), dp(32), dp(32))
         }
         col.addView(iconBox(R.drawable.ic_search, ACCENT, 56, 30), LinearLayout.LayoutParams(dp(56), dp(56)))
-        if (AppState.scanning) {
+        if (AppState.loadingSaved) {
+            col.addView(tv("Carregando última análise…", 15f, TXT, true).apply { gravity = Gravity.CENTER }, lpTop(14))
+        } else if (AppState.scanning) {
             col.addView(tv("Análise em andamento", 15f, TXT, true).apply { gravity = Gravity.CENTER }, lpTop(14))
             statusView = mono(AppState.scanStatus, 11.5f, SUB).apply { gravity = Gravity.CENTER }
             col.addView(statusView, lpTop(6))
@@ -816,29 +888,73 @@ class MainActivity : Activity() {
         val col = vcol(0)
         content.addView(col)
         val groups = scan.junkGroups().filter { it.items.isNotEmpty() }
-        col.addView(infoBar("POTENCIAL ${fmt(groups.sumOf { it.total })}  ·  ${fmtN(groups.sumOf { it.items.size })} ITENS",
-            "Toque no cabeçalho do grupo para selecionar tudo. Toque em um item para visualizar."))
         val rows = ArrayList<Row>()
+        col.addView(chipRow(
+            chip("Recolher tudo", R.drawable.ic_unfold_less, false) {
+                collapsedGroups.addAll(groups.map { it.title }); collapsedGroups.add(PROTECTED)
+                refillJunk(rows, groups, null)
+            },
+            chip("Expandir tudo", R.drawable.ic_unfold_more, false) {
+                collapsedGroups.clear(); refillJunk(rows, groups, null)
+            },
+        ))
+        col.addView(infoBar("POTENCIAL ${fmt(groups.sumOf { it.total })}  ·  ${fmtN(groups.sumOf { it.items.size })} ITENS",
+            "Toque no cabeçalho para recolher ou expandir. A caixa do cabeçalho seleciona o grupo inteiro."))
+        fillJunk(rows, groups)
+        col.addView(list(rows), LinearLayout.LayoutParams(MATCH, 0, 1f))
+    }
+
+    private val PROTECTED = "__protegidas__"
+
+    /** Recolhe/expande um grupo e posiciona o cabeçalho no topo, deixando o próximo grupo logo abaixo. */
+    private fun toggleCollapse(title: String, rows: ArrayList<Row>, groups: List<JunkGroup>) {
+        if (!collapsedGroups.remove(title)) collapsedGroups.add(title)
+        refillJunk(rows, groups, title)
+    }
+
+    private fun refillJunk(rows: ArrayList<Row>, groups: List<JunkGroup>, focusTitle: String?) {
+        collapse()
+        fillJunk(rows, groups)
+        currentAdapter?.notifyDataSetChanged()
+        val lv = currentList ?: return
+        if (focusTitle == null) { lv.setSelection(0); return }
+        val t = if (focusTitle == PROTECTED) "Áreas protegidas pelo Android" else focusTitle
+        val idx = rows.indexOfFirst { it.header && it.title == t }
+        if (idx >= 0) lv.post { lv.setSelectionFromTop(idx, 0) }
+    }
+
+    private fun fillJunk(rows: ArrayList<Row>, groups: List<JunkGroup>) {
+        rows.clear()
         if (groups.none { it.total > 0 }) rows.add(Row("Nada encontrado", "Nenhum item de limpeza detectado.", icon = R.drawable.ic_check, iconColor = OK, monoSub = false))
         for (g in groups) {
-            rows.add(Row(g.title, g.desc, g.total, icon = g.icon, iconColor = g.color, header = true, monoSub = false,
-                headerAction = { "${g.items.size} ${if (g.items.size == 1) "ITEM" else "ITENS"}  ·  " + if (g.items.all { it.path in AppState.selected }) "DESMARCAR" else "SELECIONAR TUDO" },
-                onClick = { toggleGroup(g) }))
+            val closed = g.title in collapsedGroups
+            val n = g.items.size
+            rows.add(Row(g.title, if (closed) "" else g.desc, g.total, icon = g.icon, iconColor = g.color, header = true, monoSub = false,
+                headerAction = { "$n ${if (n == 1) "ITEM" else "ITENS"}  ·  " + if (closed) "EXPANDIR" else "RECOLHER" },
+                groupChecked = { g.items.all { it.path in AppState.selected } },
+                onGroupCheck = { toggleGroup(g) },
+                trailingIcon = if (closed) R.drawable.ic_expand_more else R.drawable.ic_expand_less,
+                onClick = { toggleCollapse(g.title, rows, groups) }))
+            if (closed) continue
             for (it in g.items.take(300)) {
                 rows.add(Row(it.title, it.sub, it.size, key = it.path, icon = it.icon, iconColor = g.color,
                     expand = it.path, expandDir = it.isDir))
             }
-            if (g.items.size > 300) rows.add(Row("+ ${g.items.size - 300} itens", "Incluídos ao selecionar o grupo.", monoSub = false))
+            if (g.items.size > 300) rows.add(Row("+ ${g.items.size - 300} itens", "Incluídos ao selecionar o grupo pela caixa do cabeçalho.", monoSub = false))
         }
-        rows.add(Row("Áreas protegidas pelo Android", "Nenhum app sem root apaga isso diretamente. Caminhos alternativos:",
-            icon = R.drawable.ic_lock, iconColor = DIM, header = true, monoSub = false))
+        val pClosed = PROTECTED in collapsedGroups
+        rows.add(Row("Áreas protegidas pelo Android", if (pClosed) "" else "Nenhum app sem root apaga isso diretamente. Caminhos alternativos:",
+            icon = R.drawable.ic_lock, iconColor = DIM, header = true, monoSub = false,
+            headerAction = { if (pClosed) "EXPANDIR" else "RECOLHER" },
+            trailingIcon = if (pClosed) R.drawable.ic_expand_more else R.drawable.ic_expand_less,
+            onClick = { toggleCollapse(PROTECTED, rows, groups) }))
+        if (pClosed) return
         rows.add(Row("Android/data e Android/obb", "Dados de apps e jogos. Medidos por app na aba Apps.", icon = R.drawable.ic_storage, iconColor = SUB, monoSub = false, chevron = true, onClick = { showTab(3) }))
         rows.add(Row("Cache dos apps", "Aba Apps → toque no app → Limpar cache.", icon = R.drawable.ic_apps, iconColor = SUB, monoSub = false, chevron = true, onClick = { showTab(3) }))
         rows.add(Row("Lixeira da Galeria", "Galeria → Menu → Lixeira → Esvaziar. Itens ficam 30 dias.", icon = R.drawable.ic_gallery, iconColor = SUB, monoSub = false, chevron = true, onClick = { openGallery() }))
         rows.add(Row("Lixeira do Meus Arquivos", "Meus Arquivos → menu ⋮ → Lixeira → Esvaziar.", icon = R.drawable.ic_folder, iconColor = SUB, monoSub = false, chevron = true, onClick = { openApp("com.sec.android.app.myfiles") }))
         rows.add(Row("Sistema Android", "Sistema operacional e atualizações. Não removível.", icon = R.drawable.ic_chip, iconColor = SUB, monoSub = false))
         rows.add(Row("Configurações de armazenamento", "Abre a tela de armazenamento do sistema.", icon = R.drawable.ic_settings, iconColor = SUB, monoSub = false, chevron = true, onClick = { safeStart(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) }))
-        col.addView(list(rows), LinearLayout.LayoutParams(MATCH, 0, 1f))
     }
 
     private fun toggleGroup(g: JunkGroup) {
@@ -932,6 +1048,7 @@ class MainActivity : Activity() {
                 var msg = "Excluídos: ${r.ok}\nLiberado: ${fmt(maxOf(r.freed, gained))}"
                 if (r.failed > 0) msg += "\n\nFalharam ${r.failed}:\n" + r.failedPaths.take(5).joinToString("\n") { "· " + prettyPath(it) }
                 AlertDialog.Builder(this).setTitle("Concluído").setMessage(msg).setPositiveButton("OK", null).show()
+                persist()
                 showTab(currentTab)
             }
         }
@@ -987,6 +1104,12 @@ class MainActivity : Activity() {
                 setOnClickListener { toggle(key, r.size) }
             }
             h.addView(cb)
+        } else if (r.onGroupCheck != null) {
+            h.addView(CheckBox(this).apply {
+                isChecked = r.groupChecked?.invoke() == true
+                buttonTintList = ColorStateList.valueOf(ACCENT)
+                setOnClickListener { r.onGroupCheck.invoke() }
+            })
         } else {
             h.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
         }
@@ -1007,10 +1130,11 @@ class MainActivity : Activity() {
             texts.addView(sub, lpTop(2))
         }
         if (r.fraction >= 0) texts.addView(segBar(listOf(r.fraction to r.barColor), 3), lpBar(3, 7))
-        r.headerAction?.let { texts.addView(tv(it(), 10f, ACCENT, true).apply { letterSpacing = 0.08f }, lpTop(8)) }
+        r.headerAction?.let { texts.addView(tv(it(), 10f, SUB, true).apply { letterSpacing = 0.1f }, lpTop(if (r.subtitle.isEmpty()) 4 else 8)) }
         h.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
         if (r.size >= 0) h.addView(mono(fmt(r.size), 13f, if (r.header) r.iconColor else TXT, true).apply { setPadding(dp(10), 0, 0, 0) })
         if (r.chevron) h.addView(icon(R.drawable.ic_chevron, DIM, 18), LinearLayout.LayoutParams(dp(18), dp(18)).apply { leftMargin = dp(6) })
+        if (r.trailingIcon != 0) h.addView(icon(r.trailingIcon, SUB, 22), LinearLayout.LayoutParams(dp(22), dp(22)).apply { leftMargin = dp(6) })
 
         h.background = if (r.header) ColorDrawable(SURFACE2) else ripple()
         h.setOnClickListener {
@@ -1501,6 +1625,7 @@ class MainActivity : Activity() {
                     mediaScan(oldMedia + FileOps.listForMediaScan(t))
                     dlg.dismiss()
                     toast("Renomeado para \"${t.name}\"")
+                    persist()
                     showTab(currentTab)
                 } catch (e: IOException) {
                     et.error = e.message
@@ -1672,6 +1797,7 @@ class MainActivity : Activity() {
                     }
                 }
                 if (move) moved.forEach { AppState.selected.remove(it.first) }
+                persist()
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 dlg.dismiss()
                 var msg = "${if (move) "Movidos" else "Copiados"}: $ok (${fmt(bytes)})\nDestino: ${prettyPath(dest.absolutePath)}"
