@@ -142,4 +142,37 @@ class FileOpsTest {
         val bad = file(tmp.root, "ruim.bin", "lixo")
         assertEquals(null, ScanResult.load(bad))
     }
+
+    @Test fun captureTimeFromCameraNames() {
+        val c = java.util.Calendar.getInstance()
+        c.timeInMillis = FileOps.captureTime("20231105_221133.mp4", 0)
+        assertEquals(2023, c.get(java.util.Calendar.YEAR)); assertEquals(10, c.get(java.util.Calendar.MONTH)); assertEquals(22, c.get(java.util.Calendar.HOUR_OF_DAY))
+        c.timeInMillis = FileOps.captureTime("IMG-20240214-WA0003.jpg", 0)
+        assertEquals(2024, c.get(java.util.Calendar.YEAR)); assertEquals(1, c.get(java.util.Calendar.MONTH)); assertEquals(14, c.get(java.util.Calendar.DAY_OF_MONTH))
+        assertEquals(777L, FileOps.captureTime("foto_sem_data.jpg", 777L))
+        assertEquals(555L, FileOps.captureTime("f85c0a25-ae97-4ccd-96c9.jpg", 555L))
+    }
+
+    @Test fun planNamesNumbersByCaptureDate() {
+        val plan = FileOps.planNames(listOf(
+            "20231105_221502.mp4" to 0L,   // 2º
+            "20231105_221133.mp4" to 0L,   // 1º
+            "IMG_20231106_010000.jpg" to 0L, // 3º
+        ), "Show Banda", withDate = true)
+        assertEquals(listOf(1, 0, 2), plan.map { it.first })
+        assertEquals(listOf("Show Banda_001_2023-11-05.mp4", "Show Banda_002_2023-11-05.mp4", "Show Banda_003_2023-11-06.jpg"), plan.map { it.second })
+        val noDate = FileOps.planNames(listOf("a.jpg" to 1L, "b.png" to 2L), " Viagem/2024 ", withDate = false)
+        assertEquals(listOf("Viagem-2024_001.jpg", "Viagem-2024_002.png"), noDate.map { it.second })
+    }
+
+    @Test fun transferWithNewNameIntoNewFolder() {
+        val f = file(tmp.root, "DCIM/20231105_221133.mp4", "video")
+        val dest = File(tmp.root, "Shows/Banda")
+        val t = FileOps.transfer(f, dest, move = true, name = "Banda_001_2023-11-05.mp4") { _, _ -> }
+        assertEquals(File(dest, "Banda_001_2023-11-05.mp4"), t)
+        assertFalse(f.exists()); assertEquals("video", t.readText())
+        // renomear na mesma pasta também funciona
+        val t2 = FileOps.transfer(t, dest, move = true, name = "Outro.mp4") { _, _ -> }
+        assertEquals("Outro.mp4", t2.name)
+    }
 }

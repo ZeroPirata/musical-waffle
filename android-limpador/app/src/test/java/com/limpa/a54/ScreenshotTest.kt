@@ -75,6 +75,18 @@ class ScreenshotTest {
             .setStorageDeviceFreeAndTotalBytes(StorageManager.UUID_DEFAULT, 21L * 1_000_000_000, 128L * 1_000_000_000)
 
         val root = fakeTree()
+        fun realImage(path: String, color: Int, w: Int, h: Int) {
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val cv = Canvas(b); cv.drawColor(color)
+            val p = android.graphics.Paint().apply { this.color = 0xFFFFFFFF.toInt(); isAntiAlias = true }
+            cv.drawCircle(w * 0.5f, h * 0.45f, minOf(w, h) * 0.25f, p)
+            p.color = 0xFF222222.toInt(); cv.drawRect(0f, h * 0.75f, w.toFloat(), h.toFloat(), p)
+            File(root, path).apply { parentFile!!.mkdirs() }.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        }
+        realImage("DCIM/Camera/20240214_183011.jpg", 0xFF3D8BFF.toInt(), 800, 600)
+        realImage("DCIM/Camera/20240214_183015.jpg", 0xFFF2685E.toInt(), 600, 800)
+        realImage("DCIM/Camera/20240301_101500.jpg", 0xFF5BCB8A.toInt(), 800, 800)
+        realImage("Pictures/Screenshots/Screenshot_20240520-120000.jpg", 0xFFB07CF0.toInt(), 540, 1100)
         AppState.scan = ScanResult.scan(listOf("Memória interna" to root)) {}
         AppState.scanTime = System.currentTimeMillis()
         AppState.scanMillis = 1830
@@ -93,6 +105,24 @@ class ScreenshotTest {
         fun findScroll(v: View): android.widget.ScrollView? = if (v is android.widget.ScrollView) v else (v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { findScroll(g.getChildAt(it)) } }
         findScroll(sv)?.scrollTo(0, 2200); shot(a, "2_resumo_baixo")
         call(a, "showTab", 1); shot(a, "3_arquivos")
+        val gm = MainActivity::class.java.getDeclaredMethod("setGridMode", Boolean::class.java); gm.isAccessible = true
+        gm.invoke(a, true)
+        call(a, "showTab", 1); Thread.sleep(1500); shadowOf(Looper.getMainLooper()).idle(); shot(a, "3b_arquivos_grade")
+        // visualizador em tela cheia a partir da grade
+        val rowsF0 = MainActivity::class.java.getDeclaredField("currentRows"); rowsF0.isAccessible = true
+        @Suppress("UNCHECKED_CAST") val gridRows = rowsF0.get(a) as List<Row>
+        val cell = gridRows.flatMap { it.cells ?: emptyList() }.first { it.title == "20240214_183011.jpg" }
+        call(a, "openViewerFor", cell)
+        Thread.sleep(800); shadowOf(Looper.getMainLooper()).idle()
+        val dlg = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+        run {
+            val v = dlg.window!!.decorView
+            val bmp = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888); v.draw(Canvas(bmp))
+            FileOutputStream(File(out, "3c_visualizador.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        dlg.dismiss()
+        gm.invoke(a, false)
+        call(a, "openSystemDetail"); Thread.sleep(500); shadowOf(Looper.getMainLooper()).idle(); shot(a, "7_sistema")
         call(a, "showTab", 4); shot(a, "5_limpeza")
         val cg = MainActivity::class.java.getDeclaredField("collapsedGroups"); cg.isAccessible = true
         @Suppress("UNCHECKED_CAST") (cg.get(a) as HashSet<String>).addAll(listOf("Lixeiras ocultas", "Miniaturas e cache"))

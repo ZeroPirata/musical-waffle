@@ -3,6 +3,9 @@ package com.limpa.a54
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 
 object FileOps {
     private val TEXT_EXT = setOf(
@@ -87,15 +90,15 @@ object FileOps {
      * Move ou copia [src] (arquivo ou pasta) para dentro de [destDir].
      * Move entre cartão e memória = copia, confere o tamanho e só então apaga o original.
      */
-    fun transfer(src: File, destDir: File, move: Boolean, progress: (Long, Long) -> Unit): File {
+    fun transfer(src: File, destDir: File, move: Boolean, name: String = src.name, progress: (Long, Long) -> Unit): File {
         if (!src.exists()) throw IOException("O item não existe mais")
         val srcPath = src.absolutePath
         val destPath = destDir.absolutePath
         if (destPath == srcPath || destPath.startsWith("$srcPath/")) throw IOException("Não dá pra colocar uma pasta dentro dela mesma")
-        if (src.parentFile?.absolutePath == destPath && move) throw IOException("O item já está nessa pasta")
+        if (src.parentFile?.absolutePath == destPath && move && name == src.name) throw IOException("O item já está nessa pasta")
         if (!destDir.exists() && !destDir.mkdirs()) throw IOException("Não consegui criar a pasta de destino")
 
-        val target = uniqueTarget(File(destDir, src.name))
+        val target = uniqueTarget(File(destDir, name))
         if (move && src.renameTo(target)) return target // mesma memória: instantâneo
 
         val total = sizeOf(src)
@@ -150,5 +153,39 @@ object FileOps {
         }
         walk(f)
         return out
+    }
+
+    private val NAME_DATE = Regex("(?<![0-9])(20[0-9]{2})[-_.]?([01][0-9])[-_.]?([0-3][0-9])(?:[-_ T.]?([0-2][0-9])[-_.]?([0-5][0-9])[-_.]?([0-5][0-9]))?")
+
+    /** Data de captura: lida do nome (IMG_20231105_221133, VID-20240101-WA0001…) ou, senão, a data de modificação. */
+    fun captureTime(name: String, modified: Long): Long {
+        val m = NAME_DATE.find(name) ?: return modified
+        val (y, mo, d) = Triple(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
+        if (mo !in 1..12 || d !in 1..31) return modified
+        val c = Calendar.getInstance()
+        c.clear()
+        c.set(y, mo - 1, d, m.groupValues[4].toIntOrNull() ?: 0, m.groupValues[5].toIntOrNull() ?: 0, m.groupValues[6].toIntOrNull() ?: 0)
+        return c.timeInMillis
+    }
+
+    fun cleanPrefix(p: String) = p.trim().replace('/', '-').replace(Regex("\\s+"), " ")
+
+    /**
+     * Novos nomes para um lote: PREFIXO_001_2024-11-05.ext, numerados pela data de captura (mais antigo = 001).
+     * Recebe (nome, dataDeModificação) e devolve os índices na ordem final com o nome novo.
+     */
+    fun planNames(files: List<Pair<String, Long>>, prefix: String, withDate: Boolean): List<Pair<Int, String>> {
+        val pre = cleanPrefix(prefix)
+        val order = files.indices.sortedWith(compareBy({ captureTime(files[it].first, files[it].second) }, { files[it].first }))
+        val w = maxOf(3, files.size.toString().length)
+        val fmt = SimpleDateFormat("yyyy-MM-dd", PT_BR)
+        return order.mapIndexed { n, i ->
+            val (name, mod) = files[i]
+            val ext = extOf(name)
+            val sb = StringBuilder(pre).append('_').append((n + 1).toString().padStart(w, '0'))
+            if (withDate) sb.append('_').append(fmt.format(Date(captureTime(name, mod))))
+            if (ext.isNotEmpty()) sb.append('.').append(ext)
+            i to sb.toString()
+        }
     }
 }

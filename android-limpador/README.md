@@ -19,11 +19,16 @@ inclusive itens ocultos, e permite visualizar, renomear, mover para o cartão de
 
 | Aba | Conteúdo |
 |---|---|
-| Resumo | Gráfico de uso, distribuição por tipo (apps, vídeos, imagens…, sistema), potencial de limpeza, equivalência do espaço livre |
-| Arquivos | 500 maiores arquivos, com filtro por tipo |
+| Resumo | Gráfico de uso, detalhamento de "Sistema e outros", distribuição por tipo (apps, vídeos, imagens…, sistema), potencial de limpeza, equivalência do espaço livre |
+| Arquivos | Até 2.000 arquivos, com filtro por tipo e por período (inclui intervalo personalizado) e ordenação por tamanho, data ou nome |
 | Pastas | Navegador ordenado por tamanho, com trilha de navegação |
 | Apps | Apps por tamanho ou por tempo sem uso → limpar cache/dados, desinstalar; vários de uma vez em fila |
 | Limpeza | Grupos recolhíveis: lixeiras ocultas, miniaturas/cache, mídias de mensageiros, duplicados, APKs, itens ocultos, logs, pastas vazias |
+
+### Lista ou grade
+
+Arquivos, Pastas e Limpeza alternam entre lista e grade com miniaturas (fotos, vídeos, capas de áudio, PDFs e ícones de APK).
+Na grade, tocar abre o visualizador em tela cheia (deslize para o próximo/anterior); toque longo ou o círculo seleciona.
 
 ### Visualizador
 
@@ -36,6 +41,8 @@ e texto/log (últimas 25 linhas, numeradas). Também mostra caminho, tamanho em 
 Todas as listas têm "Selecionar tudo" e "Inverter".
 
 Renomear, mover/copiar para o cartão de memória ou outra pasta (com criação de pasta) e excluir.
+
+**Organizar em lote**: com vários arquivos selecionados, define um prefixo, cria (opcionalmente) uma pasta com esse nome e renomeia tudo como `PREFIXO_001_2024-11-05.ext`, numerado pela data de captura (lida do nome do arquivo, como `IMG_20231105_221133`, ou da data de modificação).
 Entre volumes, o app copia, confere o tamanho e só então remove o original.
 
 ### Análise salva

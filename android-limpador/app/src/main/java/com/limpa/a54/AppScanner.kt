@@ -8,6 +8,9 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Process
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
 
 class AppInfo(
     val pkg: String,
@@ -59,4 +62,24 @@ object AppScanner {
         }
         return out.sortedByDescending { it.total }
     }
+
+    /** Guarda a última lista de apps para o gráfico aparecer completo assim que o app abre. */
+    fun saveCache(f: File, apps: List<AppInfo>) {
+        try {
+            DataOutputStream(f.outputStream().buffered()).use { o ->
+                o.writeInt(1); o.writeInt(apps.size)
+                for (a in apps) {
+                    o.writeUTF(a.pkg); o.writeUTF(a.label); o.writeLong(a.appBytes); o.writeLong(a.dataBytes)
+                    o.writeLong(a.cacheBytes); o.writeBoolean(a.system); o.writeLong(a.lastUsed)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun loadCache(f: File): List<AppInfo>? = try {
+        if (!f.exists()) null else DataInputStream(f.inputStream().buffered()).use { i ->
+            if (i.readInt() != 1) return null
+            List(i.readInt()) { AppInfo(i.readUTF(), i.readUTF(), i.readLong(), i.readLong(), i.readLong(), i.readBoolean(), i.readLong()) }
+        }
+    } catch (_: Exception) { null }
 }

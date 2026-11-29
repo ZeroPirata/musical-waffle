@@ -11,8 +11,8 @@ android {
         applicationId = "com.limpa.a54"
         minSdk = 30
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "1.5"
     }
 
     signingConfigs {
@@ -42,6 +42,8 @@ android {
             // Pasta local com o android-all do Robolectric (evita download na hora do teste)
             System.getProperty("roboDir")?.let { t.systemProperty("robolectric.offline", "true"); t.systemProperty("robolectric.dependency.dir", it) }
             System.getProperty("shots")?.let { t.systemProperty("shots", it) }
+            // capturas de tela (Robolectric) só rodam quando pedidas com -Dshots=<pasta>
+            if (System.getProperty("shots") == null) t.exclude("**/ScreenshotTest*")
         }
     }
     lint {

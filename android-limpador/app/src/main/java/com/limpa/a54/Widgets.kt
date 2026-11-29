@@ -110,3 +110,8 @@ class DonutView(ctx: Context) : View(ctx) {
         c.drawText(centerBottom, cx, cy + sp(18f), small)
     }
 }
+
+/** FrameLayout sempre quadrado (altura = largura), para as células da grade. */
+class SquareFrame(ctx: Context) : android.widget.FrameLayout(ctx) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) = super.onMeasure(widthMeasureSpec, widthMeasureSpec)
+}
